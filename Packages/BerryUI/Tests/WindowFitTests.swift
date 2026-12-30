@@ -196,6 +196,8 @@ struct WindowFitTests {
         defer { vm.disconnect() }
         // The check of the schema would put its own note over that of a test.
         try await until { @MainActor in vm.schemaCheck != nil }
+        await vm.harvestGraphNow()
+        await vm.untilRoutinesAreRead()
         try await body(vm, try #require(vm.session))
     }
 
@@ -220,7 +222,7 @@ struct WindowFitTests {
             let (_, window) = try WorkspacePanes.openSmallestWindow(vm)
             defer { close(window) }
             for (index, note) in notes.enumerated() {
-                vm.schemaCheck = note
+                (vm.schemaCheck, vm.isSchemaCheckWithoutRoutines) = (note, true)
                 for tab in vm.tabs {
                     vm.focusTab(tab.id, inGroup: try #require(vm.groups.first).id)
                     try await expectFit("sidebar-\(index)-\(tab.systemImage)", window)

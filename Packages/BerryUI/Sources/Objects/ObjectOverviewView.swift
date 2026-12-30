@@ -21,29 +21,32 @@ struct ObjectOverviewView<Missing: View>: View {
     let isUsable: Bool
     /// See `ObjectTabView.openFindings`.
     var openFindings: Int?
+    var routineReading = RoutineReadingNotice()
+    @State var scroller = PageScroller()
     let onAction: (ObjectAction) -> Void
     @ViewBuilder let missing: Missing
     @Environment(\.isReadOnlyConnection) private var isReadOnly
-    @State private var scroller = PageScroller()
     /// Counts up with each click on the button, whose panel then comes into
     /// view.
     @State private var openedCounts = 0
+    /// `PageScroller.timesMoved` at that click.
+    @State private var movesAtCount = 0
     @FocusState private var isCountFocused: Bool
     @AccessibilityFocusState private var isCountSpoken: Bool
+    @AccessibilityFocusState private var spokenColumn: String?
+    /// The page can go to a column twice, and a person who listens has gone on
+    /// by the second time. Nil once the search is over.
+    @State private var lastSpoken: String?
 
     private var object: SchemaObject { state.object }
 
     var body: some View {
-        GeometryReader { geometry in
-            // A scroll bar that always shows takes its width from the page.
-            let isLegacy = NSScroller.preferredScrollerStyle == .legacy
-            let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-            let widths = ObjectListWidths(total: geometry.size.width - bar)
+        ObjectPageFrame { widths, bar in
             if let detail {
                 page(detail, widths)
             } else {
                 VStack(spacing: 0) {
-                    inPage(header(widths))
+                    header(widths).inObjectPage()
                     missing.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(.trailing, bar)
@@ -54,39 +57,66 @@ struct ObjectOverviewView<Missing: View>: View {
     private func page(_ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                inPage(
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        header(widths)
-                        ForEach(parts(of: detail)) { part in
-                            partHeader(part, detail, widths)
-                            rows(of: part, detail, widths)
-                        }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    header(widths)
+                    ForEach(parts(of: detail)) { part in
+                        partHeader(part, detail, widths)
+                        rows(of: part, detail, widths)
                     }
-                    .padding(.bottom, BerryTheme.Space.lg)
-                )
+                    if let stored = state.routinesUsing {
+                        TableRoutinesSection(
+                            stored: stored, object: object, driver: state.driver, widths: widths, isUsable: isUsable,
+                            reading: routineReading, onAction: onAction
+                        )
+                    }
+                }
+                .padding(.bottom, BerryTheme.Space.lg)
+                .inObjectPage()
             }
             // Its keys belong to the text while one is typed.
-            .scrolledByKeys(scroller, isOn: state.names?.draft == nil)
+            .scrolledByKeys(scroller, isOn: state.names?.draft == nil) { state.endSeeking() }
             // Below the facts it can be out of sight, and it grows once it
             // is known what the count takes.
-            .onChange(of: [openedCounts, state.rowCount?.cost == nil ? 0 : 1]) {
+            .onChange(of: [openedCounts, state.rowCount?.cost == nil ? 0 : 1]) { former, now in
                 guard state.rowCount != nil else { return }
-                Task { proxy.scrollTo(CountPlace()) }
+                if former[0] != now[0] {
+                    movesAtCount = scroller.timesMoved
+                } else if movesAtCount != scroller.timesMoved || state.names?.draft != nil || state.columnGoal != nil {
+                    // The person has gone on while the server was asked.
+                    return
+                }
+                state.endSeeking()
+                Task { await scroller.bring(CountPlace(), by: proxy) }
             }
-            // Tab opens the text of a row that may not be made yet.
-            .onChange(of: state.names?.draft?.spot) { _, spot in
-                guard let place = detail.columns.firstIndex(where: { $0.name == spot?.column }) else { return }
-                proxy.scrollTo(ListRow(list: ObjectPart.columns, place: place))
+            .onChange(of: state.names?.draft) { former, draft in
+                guard let draft else { return }
+                // Comments that come later must not take away the row in which
+                // a person types.
+                if state.columnGoal != nil { scroller.stop() }
+                state.endSeeking()
+                // Tab opens the text of a row that may not be made yet.
+                guard draft.spot != former?.spot,
+                      let place = detail.columns.firstIndex(where: { $0.name == draft.spot.column })
+                else { return }
+                Task { await scroller.bring(ListRow(list: ObjectPart.columns, place: place), by: proxy) }
             }
+            // It ends with the page, which is made anew when its tab comes back
+            // and goes to the column then.
+            .task(id: state.columnGoal) { await goToColumn(by: proxy) }
         }
     }
 
-    /// Within the margins of the page, and no wider than the eye can follow.
-    private func inPage(_ content: some View) -> some View {
-        content
-            .padding(.horizontal, ObjectListWidths.margin)
-            .frame(maxWidth: ObjectListWidths.widest, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    /// Once the column was in sight the page stays, until the comments are
+    /// there.
+    private func goToColumn(by proxy: ScrollViewProxy) async {
+        guard let goal = state.columnGoal else {
+            lastSpoken = nil
+            return
+        }
+        let row = ListRow(list: ObjectPart.columns, place: goal.place)
+        guard let isThere = await scroller.bring(row, anchor: .center, by: proxy), state.columnGoal == goal else { return }
+        if isThere, lastSpoken != state.soughtColumn { (spokenColumn, lastSpoken) = (state.soughtColumn, state.soughtColumn) }
+        if goal.isSettled { state.endSeeking() }
     }
 
     /// A view has no keys of its own, and only a materialized one has
@@ -105,10 +135,7 @@ struct ObjectOverviewView<Missing: View>: View {
     private func header(_ widths: ObjectListWidths) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-                Text(databaseText: object.name)
-                    .font(.title2.weight(.semibold))
-                    .fontDesign(.monospaced)
-                    .accessibilityAddTraits(.isHeader)
+                ObjectPageName(name: object.name)
                 if let names { AnnotationValueView(editor: names, spot: .init(column: nil, field: .displayName), name: object.name, font: .title3) }
                 // Beside it, since the number can come later and would push the
                 // columns down on a line of its own.
@@ -137,6 +164,7 @@ struct ObjectOverviewView<Missing: View>: View {
                 }
                 if let count = state.rowCount {
                     ReadingPanel(count, onClose: closeCount) { howCounted($0) }.bentoCard().id(CountPlace())
+                        .comesIntoSight(as: CountPlace(), of: scroller)
                 }
             }
         }
@@ -202,10 +230,7 @@ struct ObjectOverviewView<Missing: View>: View {
     }
 
     private var placeLine: some View {
-        let place = ObjectText.place(of: object, in: state.database)
-        let text = Text(databaseText: place.joined(separator: " · "))
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(place.joined(separator: ", "))
+        let text = ObjectPlaceText(object: object, database: state.database)
         return Group {
             if let names {
                 AnnotationToggle(editor: names) { text }
@@ -280,23 +305,9 @@ struct ObjectOverviewView<Missing: View>: View {
     // MARK: Lists
 
     private func partHeader(_ part: ObjectPart, _ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(verbatim: part.title(on: state.driver)).font(.headline)
-                if let number = count(of: part, in: detail), number > 0 {
-                    Text(verbatim: number.formatted())
-                        .font(.callout)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+        ObjectPartHeader(title: part.title(on: state.driver), number: count(of: part, in: detail)) {
             if part == .columns, !widths.isNarrow, !detail.columns.isEmpty { columnTitles(widths) }
-            Divider()
         }
-        .padding(.top, BerryTheme.Space.xl)
-        .padding(.bottom, BerryTheme.Space.xs)
     }
 
     /// Nil while it is not known.
@@ -313,33 +324,43 @@ struct ObjectOverviewView<Missing: View>: View {
     private func rows(of part: ObjectPart, _ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
         switch part {
         case .columns:
-            if detail.columns.isEmpty { note(ObjectText.empty(part)) }
+            if detail.columns.isEmpty { ObjectPartNote(ObjectText.empty(part)) }
             if !detail.columns.isEmpty, let reason = state.whyNoComments {
                 MarkedNote(mark: .notChecked, text: AnnotationScreenText.noComments(reason))
             }
+            if !detail.columns.isEmpty {
+                ForEach(state.sourceNotes, id: \.text) { MarkedNote(mark: $0.mark, text: $0.text) }
+                if state.offersSources { sourcesOffer }
+                ForEach(state.notesInPlace, id: \.text) { MarkedNote(mark: $0.mark, text: $0.text).hidden() }
+            }
             ForEach(ListRow.rows(of: part, detail.columns.count)) { row in
-                let column = detail.columns[row.place]
+                let column = detail.columns[row.place], isSought = column.name == state.soughtColumn
                 VStack(alignment: .leading, spacing: 0) {
                     ObjectColumnRow(
-                        column: column, role: ObjectText.role(of: column, in: detail, keys: state.keys.value), widths: widths,
+                        column: column, role: ObjectText.role(of: column, in: detail, keys: state.keys.value),
+                        source: state.source(ofColumn: column.name), widths: widths,
                         hasNoComment: state.comment(ofColumn: column.name) == .absent,
                         onEditComment: canEditComment(ofColumn: column.name) ? { onAction(.editComment(column: column.name)) } : nil,
+                        sourceTable: state.sourceTable(ofColumn: column.name), onShowSource: { onAction(.showDetails($0)) },
                         isUsable: isUsable
                     )
+                    .accessibilityAddTraits(isSought ? .isSelected : [])
+                    .accessibilityFocused($spokenColumn, equals: column.name)
                     // SQLite allows a column without a name, which can have
                     // no text.
                     if !column.name.isEmpty { AnnotationColumnLines(state: state, editor: names, column: column.name) }
                 }
-                .objectRow(row.place)
+                .objectRow(row.place, isMarked: isSought)
+                .comesIntoSight(as: row, of: scroller)
             }
         case .indexes:
-            if detail.indexes.isEmpty { note(ObjectText.empty(part)) }
+            if detail.indexes.isEmpty { ObjectPartNote(ObjectText.empty(part)) }
             ForEach(ListRow.rows(of: part, detail.indexes.count)) { row in
                 let index = detail.indexes[row.place]
                 ObjectIndexRow(index: index, use: state.history.flatMap { ObjectText.use(of: index, in: $0) }, widths: widths)
                     .objectRow(row.place)
             }
-            if let history = state.history, let text = ObjectText.useNote(for: detail.indexes, in: history) { note(text) }
+            if let history = state.history, let text = ObjectText.useNote(for: detail.indexes, in: history) { ObjectPartNote(text) }
         case .foreignKeys, .referencedBy:
             keyRows(of: part, widths)
         }
@@ -349,7 +370,7 @@ struct ObjectOverviewView<Missing: View>: View {
     private func keyRows(of part: ObjectPart, _ widths: ObjectListWidths) -> some View {
         if let keys = state.keys.value {
             let list = part == .foreignKeys ? keys.outgoing : keys.incoming
-            if list.isEmpty { note(ObjectText.empty(part)) }
+            if list.isEmpty { ObjectPartNote(ObjectText.empty(part)) }
             ForEach(ListRow.rows(of: part, list.count)) { row in
                 ObjectKeyRow(
                     key: list[row.place], isIncoming: part == .referencedBy, object: object, widths: widths,
@@ -364,15 +385,14 @@ struct ObjectOverviewView<Missing: View>: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         } else {
-            note(state.keys.isReading ? L("Reading…") : L("Not read yet."))
+            ObjectPartNote(state.keys.isReading ? L("Reading…") : L("Not read yet."))
         }
     }
 
-    private func note(_ text: String) -> some View {
-        Text(verbatim: text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 3)
+    private var sourcesOffer: some View {
+        AnnotationLine(ViewColumnText.notReadAgain, mark: .notChecked) {
+            Button(L("Read Now")) { state.read() }.disabled(!isUsable || state.isReading)
+        }
     }
 
     private func columnTitles(_ widths: ObjectListWidths) -> some View {
@@ -381,7 +401,7 @@ struct ObjectOverviewView<Missing: View>: View {
             title(L("Type"), widths.type)
             title("NULL", ObjectListWidths.nullability)
             title(L("Default"), widths.defaultValue)
-            title(L("Key"), widths.role)
+            title(state.showsSources ? L("Source") : L("Key"), widths.role)
         }
         .accessibilityHidden(true)
     }
@@ -391,6 +411,124 @@ struct ObjectOverviewView<Missing: View>: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(width: width, alignment: .leading)
+    }
+}
+
+/// Gives a page the widths of its lists, and the width of the scroll bar.
+struct ObjectPageFrame<Content: View>: View {
+    @ViewBuilder let content: (ObjectListWidths, CGFloat) -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            // A scroll bar that always shows takes its width from the page.
+            let isLegacy = NSScroller.preferredScrollerStyle == .legacy
+            let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+            content(ObjectListWidths(total: geometry.size.width - bar), bar)
+        }
+    }
+}
+
+struct ObjectPageName: View {
+    let name: String
+
+    var body: some View {
+        Text(databaseText: name)
+            .font(.title2.weight(.semibold))
+            .fontDesign(.monospaced)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The kind, the schema and the database, below the name.
+struct ObjectPlaceText: View {
+    let object: SchemaObject
+    let database: String
+
+    var body: some View {
+        let place = ObjectText.place(of: object, in: database)
+        Text(databaseText: place.joined(separator: " · "))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(place.joined(separator: ", "))
+    }
+}
+
+/// The title of a list on the page, with what stands between it and the line.
+struct ObjectPartHeader<Titles: View>: View {
+    let title: String
+    /// Nil while it is not known.
+    var number: Int?
+    @ViewBuilder let titles: Titles
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(databaseText: title).font(.headline)
+                if let number, number > 0 {
+                    Text(verbatim: number.formatted())
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            titles
+            Divider()
+        }
+        .padding(.top, BerryTheme.Space.xl)
+        .padding(.bottom, BerryTheme.Space.xs)
+    }
+}
+
+extension ObjectPartHeader where Titles == EmptyView {
+    init(title: String, number: Int? = nil) { self.init(title: title, number: number) {} }
+}
+
+/// Words in place of a list, or below it.
+struct ObjectPartNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(databaseText: text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 3)
+    }
+}
+
+/// A name in the database.
+struct ObjectCode: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(databaseText: text)
+            .fontDesign(.monospaced)
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .help(text)
+    }
+}
+
+/// A name that opens the page of what it names.
+struct ObjectLink: View {
+    let name: String
+    let isUsable: Bool
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            Text(databaseText: name)
+                .fontDesign(.monospaced)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .buttonStyle(.link)
+        .disabled(!isUsable)
+        .help(L("Show the details of \(name)"))
     }
 }
 
@@ -436,6 +574,9 @@ struct ObjectListWidths: Equatable {
 
     var ofKeys: [CGFloat] { [name, middle, last] }
 
+    /// A label, and all the rest for its value.
+    var ofProperties: [CGFloat] { [name, middle + last, 0] }
+
     /// All that the last one can say of an index is one word, so the names
     /// and the columns share the rest of its room.
     var ofIndexes: [CGFloat] {
@@ -444,25 +585,31 @@ struct ObjectListWidths: Equatable {
     }
 }
 
-private extension View {
+extension View {
+    /// Within the margins of the page, and no wider than the eye can follow.
+    func inObjectPage() -> some View {
+        padding(.horizontal, ObjectListWidths.margin)
+            .frame(maxWidth: ObjectListWidths.widest, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// Every second row has a band, as in a table of the system, so that the
     /// eye keeps the row. It reaches a little beyond the text, which stays in
     /// line with the titles.
-    func objectRow(_ index: Int) -> some View {
-        let colors = NSColor.alternatingContentBackgroundColors, reach: CGFloat = 6
+    func objectRow(_ index: Int, isMarked: Bool = false) -> some View {
+        let band = index.isMultiple(of: 2) ? nil : NSColor.alternatingContentBackgroundColors.last.map { Color(nsColor: $0) }
+        let fill = isMarked ? Color.accentColor.opacity(0.15) : band, reach: CGFloat = 6
         return frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, reach)
             .background {
-                if !index.isMultiple(of: 2), let band = colors.last {
-                    RoundedRectangle(cornerRadius: BerryTheme.Radius.control).fill(Color(nsColor: band))
-                }
+                if let fill { RoundedRectangle(cornerRadius: BerryTheme.Radius.control).fill(fill) }
             }
             .padding(.horizontal, -reach)
     }
 }
 
 /// Small words, with a mark where they are about a number or its absence.
-private struct MarkedNote: View {
+struct MarkedNote: View {
     let mark: EvidenceMark?
     let text: String
 
@@ -544,13 +691,19 @@ private struct ObjectFactView: View {
 private struct ObjectColumnRow: View {
     let column: ColumnInfo
     let role: String?
+    /// Where the column of a view comes from.
+    let source: String?
     let widths: ObjectListWidths
     let hasNoComment: Bool
     /// Nil where the column can have no comment, or nothing may be changed.
     let onEditComment: (() -> Void)?
+    let sourceTable: TableRef?
+    let onShowSource: (TableRef) -> Void
     let isUsable: Bool
 
     private var type: String { column.declaredType.isEmpty ? L("No type") : column.declaredType }
+    /// Where no title stands above it.
+    private var titledSource: String? { source.map { L("Source") + ": " + $0 } }
 
     var body: some View {
         Group {
@@ -564,6 +717,9 @@ private struct ObjectColumnRow: View {
             Button(L("Copy Name")) { GridCopy.write(column.name, formulaProtected: false) }
             Button(L("Copy Type")) { GridCopy.write(column.declaredType, formulaProtected: false) }
                 .disabled(column.declaredType.isEmpty)
+            if let sourceTable {
+                Button(L("Show the details of \(sourceTable.name)")) { onShowSource(sourceTable) }.disabled(!isUsable)
+            }
             if let onEditComment {
                 Divider()
                 Button(CommentText.edit(isAbsent: hasNoComment), action: onEditComment).disabled(!isUsable)
@@ -573,7 +729,7 @@ private struct ObjectColumnRow: View {
 
     private var spoken: String {
         let start: String = column.defaultValue.map { L("Default") + ": " + $0 } ?? L("No default")
-        let parts: [String?] = [column.name, type, ObjectText.nullability(column), start, role]
+        let parts: [String?] = [column.name, type, ObjectText.nullability(column), start, role, titledSource]
         return parts.compactMap(\.self).joined(separator: ", ")
     }
 
@@ -586,7 +742,7 @@ private struct ObjectColumnRow: View {
             cell(column.defaultValue ?? "", widths.defaultValue)
             // On a second line where the pane is only just wide enough for a
             // table: some languages need more room than English.
-            Text(verbatim: role ?? "")
+            Text(databaseText: source ?? role ?? "")
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: widths.role, alignment: .leading)
@@ -605,7 +761,7 @@ private struct ObjectColumnRow: View {
 
     private var narrow: some View {
         let value: String? = column.defaultValue.map { L("Default") + " " + $0 }
-        let parts: [String?] = [type, ObjectText.nullability(column), value, role]
+        let parts: [String?] = [type, ObjectText.nullability(column), value, role, titledSource]
         return VStack(alignment: .leading, spacing: 1) {
             Text(databaseText: column.name)
                 .font(.callout)
@@ -621,7 +777,7 @@ private struct ObjectColumnRow: View {
 }
 
 /// Three values beside each other, or one under another in a narrow pane.
-private struct ObjectListRow<First: View, Second: View, Third: View>: View {
+struct ObjectListRow<First: View, Second: View, Third: View>: View {
     let isNarrow: Bool
     let widths: [CGFloat]
     @ViewBuilder let first: First
@@ -666,9 +822,9 @@ private struct ObjectIndexRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ObjectListRow(isNarrow: widths.isNarrow, widths: widths.ofIndexes) {
-                code(index.name)
+                ObjectCode(index.name)
             } second: {
-                code(columns)
+                ObjectCode(columns)
             } third: {
                 if index.isUnique { Text(L("Unique")).foregroundStyle(.secondary) }
             }
@@ -680,14 +836,6 @@ private struct ObjectIndexRow: View {
         .contextMenu {
             Button(L("Copy Name")) { GridCopy.write(index.name, formulaProtected: false) }
         }
-    }
-
-    private func code(_ text: String) -> some View {
-        Text(databaseText: text)
-            .fontDesign(.monospaced)
-            .lineLimit(2)
-            .truncationMode(.middle)
-            .help(text)
     }
 }
 
@@ -710,15 +858,15 @@ private struct ObjectKeyRow: View {
 
     var body: some View {
         ObjectListRow(isNarrow: widths.isNarrow, widths: widths.ofKeys) {
-            if isIncoming { link } else { code(ownColumns) }
+            if isIncoming { link } else { ObjectCode(ownColumns) }
         } second: {
             if isIncoming {
-                code(ownColumns + referencedSuffix).accessibilityLabel(spokenColumns)
+                ObjectCode(ownColumns + referencedSuffix).accessibilityLabel(spokenColumns)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.xs) {
                     Text(verbatim: "→").foregroundStyle(.secondary).accessibilityLabel(L("refers to"))
                     link
-                    if let referenced = ObjectText.referenced(by: key) { code(referenced) }
+                    if let referenced = ObjectText.referenced(by: key) { ObjectCode(referenced) }
                 }
             }
         } third: {
@@ -754,25 +902,9 @@ private struct ObjectKeyRow: View {
     @ViewBuilder
     private var link: some View {
         if isOtherKnown {
-            Button { onAction(.showDetails(other)) } label: {
-                Text(verbatim: name)
-                    .fontDesign(.monospaced)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .buttonStyle(.link)
-            .disabled(!isUsable)
-            .help(L("Show the details of \(name)"))
+            ObjectLink(name: name, isUsable: isUsable) { onAction(.showDetails(other)) }
         } else {
             Text(L("A table that your login may not see")).foregroundStyle(.secondary)
         }
-    }
-
-    private func code(_ text: String) -> some View {
-        Text(databaseText: text)
-            .fontDesign(.monospaced)
-            .lineLimit(2)
-            .truncationMode(.middle)
-            .help(text)
     }
 }

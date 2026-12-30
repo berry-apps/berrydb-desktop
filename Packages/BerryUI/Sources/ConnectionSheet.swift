@@ -1,6 +1,7 @@
 import BerryCore
 import BerryCredentials
 import BerryDriverKit
+import BerryGraph
 import BerryStore
 import BerryTunnel
 import SwiftUI
@@ -52,6 +53,7 @@ public struct ConnectionSheet: View {
     /// The last test was the one the Production label offers.
     @State private var testedCertificate = false
     @State private var historyEnabled: Bool
+    @State private var keepsRoutineTexts: Bool
     @State private var filePath: String
     @State private var host: String
     @State private var port: String
@@ -190,6 +192,7 @@ public struct ConnectionSheet: View {
         _asksForOwner = State(initialValue: profile?.asksForOwner ?? false)
         _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
+        _keepsRoutineTexts = State(initialValue: profile?.keepsRoutineTexts ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
         _host = State(initialValue: profile?.host ?? "localhost")
         _port = State(initialValue: profile?.port.map(String.init) ?? "")
@@ -386,7 +389,7 @@ public struct ConnectionSheet: View {
         VStack(spacing: 0) {
             typeHeader
             Divider()
-            ConnectionReviewNotice(review: $review)
+            ConnectionReviewNotice(review: $review, deletesTexts: deletesTexts)
             configTabPicker
             Group {
                 switch visibleConfigTab {
@@ -635,6 +638,13 @@ public struct ConnectionSheet: View {
                         ) { certificateCheck }
                         Section(L("Behavior")) {
                             Toggle(L("Log queries to history"), isOn: $historyEnabled)
+                            if SchemaSnapshot.Engine(driver: driverID) != nil {
+                                Toggle(L("Keep the text of functions, procedures and triggers on this Mac"), isOn: $keepsRoutineTexts)
+                                // Of texts that are about to go nothing remains.
+                                if !deletesTexts { AnnotationCaption(RoutineWords.maskedText()) }
+                            }
+                            // Otherwise the notice above the tabs says it.
+                            if deletesTexts, !review.strictestDeletesTexts { AnnotationCaption(ConnectionReview.savingDeletesTexts) }
                         }
                     }
                     .formStyle(.grouped)
@@ -1440,6 +1450,12 @@ public struct ConnectionSheet: View {
         return current.isEmpty || known.contains(current) ? known : known + [current]
     }
 
+    private var deletesTexts: Bool {
+        // The rest builds the whole profile each time the form is drawn.
+        guard !keepsRoutineTexts, existing?.keepsRoutineTexts == true || review.strictestDeletesTexts else { return false }
+        return review.deletesTexts(saving: builtProfile(), opened: existing)
+    }
+
     func builtProfile() -> ConnectionProfile {
         var profile = existing ?? ConnectionProfile(driverID: driverID.rawValue, name: "")
         profile.driverID = driverID.rawValue
@@ -1451,6 +1467,7 @@ public struct ConnectionSheet: View {
         profile.isReadOnly = isReadOnly
         profile.asksForOwner = asksForOwner
         profile.historyEnabled = historyEnabled
+        profile.keepsRoutineTexts = keepsRoutineTexts
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a
         // BERRYDB_TEST_* env var / Tests/docker/compose.yml, which uses that

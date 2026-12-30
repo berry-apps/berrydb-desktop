@@ -15,11 +15,12 @@ struct EvidenceTests {
         let sources: [Evidence.Source?] = [
             nil, .statistics(.refreshed(Self.start)), .statistics(.aboutSixHours), .statistics(.notGiven), .statistics(.approximate),
             .tableCount, .emptyStorage, .query, .storedSize(nil), .storedSize(.notGiven), .catalog, .counters(since: Self.start),
-            .counters(since: nil), .names, .unknown,
+            .counters(since: nil), .names, .definitionText, .unknown,
         ]
         let reasons: [Evidence.Reason?] = [
             nil, .tookTooLong, .stopped, .stoppedByServer, .connectionLost, .cannotCompare, .serverError(code: "42501"),
-            .serverError(code: nil), .missingRight("SELECT"), .overLimit(50), .unknown,
+            .serverError(code: nil), .missingRight("SELECT"), .overLimit(50), .rowsNotChecked,
+            .rowsCheckedInPart, .tableChanged, .unknown,
         ]
         let all = sources.map { Evidence(count: .estimate, source: $0, isKeptForADay: true, refreshCommand: "ANALYZE") }
             + reasons.map { Evidence(count: .atLeast, source: .query, readAt: Self.end, readFrom: Self.start, rowsRead: 12, reason: $0) }
@@ -57,6 +58,7 @@ struct EvidenceTests {
             (#"{"storedSize":{}}"#, .storedSize(nil)), (#"{"storedSize":{"_0":{"notGiven":{}}}}"#, .storedSize(.notGiven)),
             (#"{"catalog":{}}"#, .catalog), (#"{"counters":{}}"#, .counters(since: nil)),
             (#"{"counters":{"since":0}}"#, .counters(since: day)), (#"{"names":{}}"#, .names),
+            (#"{"definitionText":{}}"#, .definitionText),
         ]
         for (text, source) in sources {
             let stored = try Self.stored(#"{"count":{"exact":{}},"source":\#(text)}"#)
@@ -78,7 +80,8 @@ struct EvidenceTests {
             (#"{"engineHasNone":{}}"#, .engineHasNone), (#"{"stoppedByServer":{}}"#, .stoppedByServer),
             (#"{"connectionLost":{}}"#, .connectionLost), (#"{"cannotCompare":{}}"#, .cannotCompare),
             (#"{"serverError":{}}"#, .serverError(code: nil)), (#"{"serverError":{"code":"x"}}"#, .serverError(code: "x")),
-            (#"{"overLimit":{"_0":50}}"#, .overLimit(50)),
+            (#"{"overLimit":{"_0":50}}"#, .overLimit(50)), (#"{"rowsNotChecked":{}}"#, .rowsNotChecked),
+            (#"{"rowsCheckedInPart":{}}"#, .rowsCheckedInPart), (#"{"tableChanged":{}}"#, .tableChanged),
         ]
         for (text, reason) in reasons {
             let stored = try Self.stored(#"{"count":{"notCounted":{}},"reason":\#(text)}"#)
@@ -99,6 +102,15 @@ struct EvidenceTests {
         // What the number is worth is not known, so nothing else is claimed.
         let count = try Self.stored(#"{"count":{"atMost":{}},"source":{"query":{}},\#(read)}"#)
         #expect(count == Evidence(count: .estimate, source: .unknown, readAt: day, rowsRead: 7))
+    }
+
+    /// With or without a value of its own, and also when it is stored in
+    /// another shape than a source has today.
+    @Test func aLaterSourceStillReadsAsUnknown() throws {
+        for source in [#"{"serverText":{}}"#, #"{"definitionPart":{"line":3}}"#, #"{}"#, #""definitionText""#] {
+            let stored = try Self.stored(#"{"count":{"estimate":{}},"source":\#(source),"readAt":60}"#)
+            #expect(stored == Evidence(count: .estimate, source: .unknown, readAt: Date(timeIntervalSinceReferenceDate: 60)), "\(source)")
+        }
     }
 
     @Test func evidenceWithoutACountIsRefused() {

@@ -17,6 +17,8 @@ public struct Finding: Sendable, Equatable, Identifiable {
         public static let constraintUnchecked = Check(.constraintUnchecked)
         public static let indexBroken = Check(.indexBroken)
         public static let noPrimaryKey = Check(.noPrimaryKey)
+        public static let rowsWithoutParent = Check(.rowsWithoutParent)
+        public static let columnAlwaysEmpty = Check(.columnAlwaysEmpty)
         public static let likelyRelationship = Check(.likelyRelationship)
         public static let keyTypeDiffers = Check(.keyTypeDiffers)
         public static let referenceCycle = Check(.referenceCycle)
@@ -33,6 +35,8 @@ public struct Finding: Sendable, Equatable, Identifiable {
             case constraintUnchecked = "constraint_unchecked"
             case indexBroken = "index_broken"
             case noPrimaryKey = "no_primary_key"
+            case rowsWithoutParent = "rows_without_parent"
+            case columnAlwaysEmpty = "column_always_empty"
             case likelyRelationship = "likely_relationship"
             case keyTypeDiffers = "key_type_differs"
             case referenceCycle = "reference_cycle"
@@ -44,7 +48,7 @@ public struct Finding: Sendable, Equatable, Identifiable {
             public var group: Group {
                 switch self {
                 case .keyNearLimit, .oldTransactionIDs, .constraintOff, .constraintUnchecked, .indexBroken: .stopsWork
-                case .noPrimaryKey, .likelyRelationship, .keyTypeDiffers, .referenceCycle: .unanswered
+                case .noPrimaryKey, .rowsWithoutParent, .columnAlwaysEmpty, .likelyRelationship, .keyTypeDiffers, .referenceCycle: .unanswered
                 case .indexRepeated, .indexIdle, .foreignKeyUnindexed, .upkeepBehind: .tidy
                 }
             }
@@ -55,9 +59,13 @@ public struct Finding: Sendable, Equatable, Identifiable {
                 switch self {
                 case .keyNearLimit, .oldTransactionIDs, .indexIdle, .upkeepBehind: true
                 case .constraintOff, .constraintUnchecked, .indexBroken, .noPrimaryKey, .likelyRelationship, .keyTypeDiffers,
-                     .referenceCycle, .indexRepeated, .foreignKeyUnindexed: false
+                     .referenceCycle, .indexRepeated, .foreignKeyUnindexed, .rowsWithoutParent, .columnAlwaysEmpty: false
                 }
             }
+
+            /// Whether it looks at what was counted in the rows, which happens
+            /// only when a person asks for it.
+            var needsRows: Bool { self == .rowsWithoutParent || self == .columnAlwaysEmpty }
         }
 
         public let rawValue: String
@@ -96,6 +104,12 @@ public struct Finding: Sendable, Equatable, Identifiable {
         /// cannot be read.
         case indexBroken(holdsRows: Bool)
         case noPrimaryKey(uniqueKey: [String]?, isEveryColumnNullable: Bool)
+        /// Of a foreign key, or of a relationship that a person confirmed, and
+        /// then `isDeclared` is false. At least one row has no match in each.
+        /// Several are of one place, such as two keys of the same columns.
+        case rowsWithoutParent([RelationshipCheck], isDeclared: Bool)
+        /// `rows` is how many the table had when all of them were read.
+        case columnAlwaysEmpty(rows: Int64)
         case likelyRelationship(target: TableRef, column: String)
         /// `isDeclared` is false where only the names say that the two belong
         /// together.
@@ -126,6 +140,8 @@ public struct Finding: Sendable, Equatable, Identifiable {
             case .constraintUnchecked: .constraintUnchecked
             case .indexBroken: .indexBroken
             case .noPrimaryKey: .noPrimaryKey
+            case .rowsWithoutParent: .rowsWithoutParent
+            case .columnAlwaysEmpty: .columnAlwaysEmpty
             case .likelyRelationship: .likelyRelationship
             case .keyTypeDiffers: .keyTypeDiffers
             case .referenceCycle: .referenceCycle
@@ -137,9 +153,21 @@ public struct Finding: Sendable, Equatable, Identifiable {
         }
     }
 
+    /// What was counted in the rows of a relationship that is only guessed. It
+    /// proves nothing, so it changes neither the finding nor its `evidence`.
+    public struct Counted: Sendable, Equatable {
+        public let check: RelationshipCheck
+        /// What has changed since. Nil also where nobody can tell.
+        public let change: RelationshipCheck.Change?
+
+        public init(check: RelationshipCheck, change: RelationshipCheck.Change? = nil) { (self.check, self.change) = (check, change) }
+    }
+
     public let place: SchemaAnnotation.Place
     public let detail: Detail
     public let evidence: Evidence
+    /// Nil where no rows were counted, and for any other finding.
+    public internal(set) var counted: Counted?
     /// What an answer was given for, such as the definition of an index. An
     /// answer is old once it differs. Nil where only a number can change,
     /// since every answer would then be old after a day. How far a number has
@@ -170,6 +198,10 @@ public struct Finding: Sendable, Equatable, Identifiable {
     /// The table to open for it.
     public var table: SchemaObjectKey { place.owner }
 
+    /// The column of that table that it is about. Nil for one about the table,
+    /// an index or a constraint.
+    public var column: String? { place.isPart ? nil : place.column }
+
     /// The same as that of the entry with its answer.
     public var id: AnnotationMerge.Conflict.ID { .init(place: place, field: .finding(check)) }
 }
@@ -194,6 +226,36 @@ public struct FindingGap: Codable, Sendable, Equatable {
         check = try values.decode(Finding.Check.self, forKey: .check)
         reason = (try? values.decode(Evidence.Reason.self, forKey: .reason)) ?? .unknown
         tables = try values.decodeIfPresent(Int.self, forKey: .tables)
+    }
+
+    /// One for each reason, by `order`, with the number of tables that have it.
+    /// The server can have other words for each table that it refused, so those
+    /// of the first stand for all.
+    ///
+    /// - Parameter reasons: one for each table.
+    static func all(of check: Finding.Check.Known, _ reasons: [Evidence.Reason]) -> [FindingGap] {
+        var counts: [(reason: Evidence.Reason, tables: Int)] = []
+        for reason in reasons {
+            let place = counts.firstIndex { count in
+                if case .failed = count.reason, case .failed = reason { return true }
+                return count.reason == reason
+            }
+            if let place { counts[place].tables += 1 } else { counts.append((reason: reason, tables: 1)) }
+        }
+        return counts.sorted { order($0.reason) < order($1.reason) }
+            .map { FindingGap(check: .init(check), reason: $0.reason, tables: $0.tables) }
+    }
+
+    /// Of a table with several reasons the first of them is said.
+    static func order(_ reason: Evidence.Reason) -> Int {
+        switch reason {
+        case .failed: 0
+        case .rowsCheckedInPart: 1
+        case .tableChanged: 2
+        case .rowsNotChecked: 3
+        case .notGiven: 4
+        default: 5
+        }
     }
 
     /// Those that `text` holds, as the store keeps them for a reading. Nil when

@@ -64,6 +64,8 @@ public struct SchemaReach: Sendable, Equatable {
     /// False while the schema has not been stored, so that views and tables
     /// are not known.
     public var isSchemaRead = false
+    /// Nil while the functions, procedures and triggers are not known.
+    public var routines: RoutineReach?
 
     public init() {}
 

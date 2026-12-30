@@ -4,7 +4,8 @@ import SwiftUI
 /// it and next to words, since a shape alone does not explain itself. Without
 /// words it opens a panel that has them.
 enum EvidenceMark {
-    /// Worked out in advance by the database: a hollow circle.
+    /// Worked out in advance by the database, or concluded by the app: a
+    /// hollow circle.
     case estimated
     /// Not looked at, for a reason the words beside it give: a dashed circle.
     case notChecked

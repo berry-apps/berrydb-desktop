@@ -93,8 +93,10 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
         return result
     }
 
-    /// The events are bits of `tgtype`
+    /// The bit of `tgtype` for each event
     /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/catalog/pg_trigger.h).
+    static let triggerEvents: [(bit: Int64, event: TableTrigger.Event)] = [(4, .insert), (8, .delete), (16, .update)]
+
     /// A trigger that is enabled for replicas alone does not run here. Those
     /// of a partition run for the rows it holds, and those it has from its
     /// table are marked as internal by PostgreSQL 11 to 14, which their
@@ -105,6 +107,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
     /// https://www.postgresql.org/docs/current/catalog-pg-rewrite.html.
     public func triggers(of table: TableRef) async throws -> [TableTrigger] {
         let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        let events = Self.triggerEvents.map { "(\($0.bit), '\($0.event.rawValue)')" }.joined(separator: ", ")
         return TableTrigger.reading(try await connection.queryAll(
             """
             WITH RECURSIVE held AS (
@@ -114,7 +117,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
             )
             SELECT t.tgname::text, e.name
             FROM pg_trigger t JOIN held h ON h.id = t.tgrelid
-            JOIN (VALUES (4, 'INSERT'), (8, 'DELETE'), (16, 'UPDATE')) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
+            JOIN (VALUES \(events)) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
             WHERE t.tgenabled NOT IN ('D', 'R') AND (NOT t.tgisinternal OR (
                 current_setting('server_version_num')::int < 150000 AND EXISTS (
                     SELECT 1 FROM pg_depend d
@@ -561,7 +564,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
                                   WHERE i.indrelid = c.oid), '')) AS fingerprint
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND \(scopeFilter(scope))
+            WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND \(Self.scopeFilter(scope))
             ORDER BY n.nspname, c.relname
             """
         ).requiring(columns: 4)
@@ -598,7 +601,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
             JOIN unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord) ON fk.ord = ck.ord
             JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = ck.attnum
             JOIN pg_attribute fatt ON fatt.attrelid = con.confrelid AND fatt.attnum = fk.attnum
-            WHERE con.contype = 'f' AND con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))
+            WHERE con.contype = 'f' AND con.conparentid = 0 AND \(Self.scopeFilter(scope, namespace: "sn.nspname"))
             ORDER BY sn.nspname, sc.relname, con.conname, ck.ord
             """
         ).requiring(columns: 7)
@@ -640,7 +643,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
                 JOIN pg_namespace sn ON sn.oid = sc.relnamespace
                 WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
             ) s ON s.objid = r.oid AND s.oid <> c.oid
-            WHERE c.relkind IN ('v', 'm') AND \(scopeFilter(scope))
+            WHERE c.relkind IN ('v', 'm') AND \(Self.scopeFilter(scope))
             """
         )
         return ViewSources.grouped(rows.compactMap { row in
@@ -708,7 +711,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
             condition = "\(isCandidate) AND \(ownCopy)"
         case .inScope(let scope):
             source = ""
-            condition = "con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))"
+            condition = "con.conparentid = 0 AND \(Self.scopeFilter(scope, namespace: "sn.nspname"))"
         }
         // `conperiod` and `conenforced` are new in PostgreSQL 18 and
         // `confdelsetcols` in 15. Read through JSON, a column the server does
@@ -769,7 +772,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
             SELECT n.nspname, c.relname
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND \(scopeFilter(scope))
+            WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND \(Self.scopeFilter(scope))
             ORDER BY n.nspname, c.relname
             """
         )
@@ -798,7 +801,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
         """
     }
 
-    private static func names(_ value: BerryValue) throws -> [String]? {
+    static func names(_ value: BerryValue) throws -> [String]? {
         guard case .text(let json) = value else { return nil }
         return try JSONDecoder().decode([String].self, from: Data(json.utf8))
     }
@@ -923,7 +926,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
     /// schemas, and the per-session temporary ones, are never part of
     /// `allUserSchemas`; the underscores of the temporary prefixes are
     /// escaped so a schema such as `pgxtemp1` is not mistaken for one.
-    private func scopeFilter(_ scope: SchemaScope, namespace column: String = "n.nspname") -> String {
+    static func scopeFilter(_ scope: SchemaScope, namespace column: String = "n.nspname") -> String {
         switch scope {
         case .allUserSchemas:
             return """
@@ -933,7 +936,7 @@ public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, Tab
                 """
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "\(column) IN (" + names.map { dialect.stringLiteral($0) }.joined(separator: ", ") + ")"
+            return "\(column) IN (" + names.map { PostgresDialect().stringLiteral($0) }.joined(separator: ", ") + ")"
         }
     }
 }

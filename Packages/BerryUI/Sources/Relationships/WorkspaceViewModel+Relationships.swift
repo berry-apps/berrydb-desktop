@@ -120,6 +120,17 @@ extension WorkspaceViewModel {
         return rows
     }
 
+    /// The same for Insights, whose list waits for a check that is open in it.
+    func newInsightsRows() -> RelationshipRowsModel {
+        let rows = newRelationshipRows()
+        rows.onClose = { [weak self] in
+            // Whoever closes it is at its row.
+            self?.findingsModel.hasScrolled = false
+            if self?.hasLateCount == true { self?.takeRowsCounted() }
+        }
+        return rows
+    }
+
     /// What reads the rows of a relationship. Nil where they cannot be read.
     private func newCheck(_ asked: TableReading, _ marks: RelationshipCheck.Marks?) -> ReadingModel? {
         guard let session, Self.canRead(session.config.driver) else { return nil }
@@ -191,8 +202,9 @@ extension WorkspaceViewModel {
         model.onArrange = { [weak self, weak model] in
             guard let self, let model else { return }
             let reading = self.relationshipRows.open?.reading, hasBegun = reading?.isRunning == true || reading?.result != nil
-            self.relationshipRows.close { model.openRow(of: $0) != nil || hasBegun && model.holdsRow(of: $0) }
+            self.relationshipRows.close { model.openRow(of: $0.place, in: $0.row) != nil || hasBegun && model.holdsRow(of: $0.place, in: $0.row) }
         }
+        model.canReadRows = { [weak self] in self?.relationshipRows.canRead() == true }
         return model
     }
 

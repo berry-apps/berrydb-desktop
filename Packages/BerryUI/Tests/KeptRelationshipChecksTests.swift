@@ -69,8 +69,16 @@ struct KeptRelationshipChecksTests {
         }
     }
 
-    /// Reads every row, from the button to the store.
+    /// Reads every row, from the button to the store, and closes the panel.
     private func check(_ place: RelationshipPlace, in workspace: WorkspaceViewModel) async throws -> RelationshipCheck {
+        let asked = try await count(place, in: workspace), rows = workspace.relationshipRows
+        rows.close()
+        return try #require(place.subject(of: asked).flatMap { rows.checks[$0] })
+    }
+
+    /// The same with the panel still open.
+    @discardableResult
+    private func count(_ place: RelationshipPlace, in workspace: WorkspaceViewModel) async throws -> RelationshipRows {
         let rows = workspace.relationshipRows, asked = try #require(await workspace.rows(of: place))
         rows.openCheck(place, asked)
         let reading = try #require(rows.open?.reading)
@@ -80,8 +88,21 @@ struct KeptRelationshipChecksTests {
         reading.start()
         await reading.settle()
         #expect(reading.isKept == true)
-        rows.close()
-        return try #require(place.subject(of: asked).flatMap { rows.checks[$0] })
+        return asked
+    }
+
+    /// `bills`, whose foreign key one of two rows breaks. Returns its place.
+    private func makeBills(in workspace: WorkspaceViewModel) async throws -> RelationshipPlace {
+        for sql in [
+            "PRAGMA foreign_keys = OFF", "CREATE TABLE bills (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers (id))",
+            "INSERT INTO bills (customer_id) VALUES (1), (9)",
+        ] { try await exec(sql, in: workspace) }
+        await list(workspace)
+        return .columns(FoundThings.bills)
+    }
+
+    private func broken(_ workspace: WorkspaceViewModel) -> Finding? {
+        workspace.findingsModel.report?.items.map(\.finding).first { $0.check == .rowsWithoutParent }
     }
 
     private func isSame(_ shown: RelationshipCheck?, as check: RelationshipCheck) -> Bool {
@@ -153,16 +174,92 @@ struct KeptRelationshipChecksTests {
             let other = try await shop.newWindow()
             await list(other)
             #expect(other.relationshipRows.checks.isEmpty)
-            let (own, theirs) = (workspace.annotationsRevision, other.annotationsRevision)
+            let (own, theirs) = (workspace.annotationsRevision, other.annotationsRevision), counts = other.findingsKey.checked.measurements
             let check = try await self.check(shop.place, in: workspace)
             // Which both the list and a diagram follow.
             #expect(other.annotationsRevision > theirs && workspace.annotationsRevision == own)
+            #expect(other.findingsKey.checked.measurements > counts)
             await listAgain(other)
+            let guess = other.findingsModel.report?.items.first { $0.finding.check == .likelyRelationship }?.finding
+            #expect(guess?.counted?.check.withoutParent == 1)
             #expect(isSame(other.relationshipRows.checks[shop.subject], as: check))
             // The own window keeps the one that it read.
             await listAgain(workspace)
             #expect(workspace.relationshipRows.checks[shop.subject] == check)
             other.disconnect()
+        }
+    }
+
+    /// The other checks look at no row, and a large schema takes them long.
+    @Test func aCountLetsOnlyTheChecksOfTheRowsRunAgain() async throws {
+        try await withShop { workspace, _ in
+            let place = try await makeBills(in: workspace)
+            workspace.openGraphView()
+            await listAgain(workspace)
+            let runs = workspace.findingRuns, key = workspace.findingsKey.checked
+            #expect(broken(workspace) == nil)
+            _ = try await self.check(place, in: workspace)
+            let now = workspace.findingsKey.checked
+            #expect(now != key && now.differsAtMostInCounts(from: key))
+            await listAgain(workspace)
+            #expect(broken(workspace).flatMap { RelationshipPlace($0) } == place && workspace.findingRuns == runs)
+            // Its number stands once in the row, and whole for the assistant.
+            let finding = try #require(broken(workspace)), beside = workspace.relationshipRows.check(beside: finding)
+            #expect(beside?.withoutParent == 1 && FindingWords.explanation(finding, beside: beside).isEmpty)
+            #expect(FindingWords.explanation(finding, in: .english).contains("Counted on "))
+            #expect(workspace.findingChecks?.key == now)
+            // The guesses that took the longest are still there.
+            #expect(workspace.findingsModel.report?.items.contains { $0.finding.check == .likelyRelationship } == true)
+            workspace.closeGraphView()
+        }
+    }
+
+    /// The finding that the panel stands in ends with the count, and is there
+    /// until the person closes the panel.
+    @Test func theListWaitsWhileACheckIsOpen() async throws {
+        try await withShop { workspace, _ in
+            let place = try await makeBills(in: workspace), model = workspace.findingsModel, rows = workspace.relationshipRows
+            // As while the tab is there.
+            workspace.openGraphView()
+            _ = try await self.check(place, in: workspace)
+            await listAgain(workspace)
+            let row = FindingsModel.RowID.finding(try #require(broken(workspace)).id)
+            model.setOpen(row, true)
+            model.selection = row
+            try await exec("DELETE FROM bills WHERE customer_id = 9", in: workspace)
+            let key = workspace.findingsKey, other = try #require(rows.checks.values.first { $0.key.source.name == "bills" })
+            #expect(other.withoutParent == 1)
+
+            try await count(place, in: workspace)
+            let reading = try #require(rows.open?.reading)
+            #expect(reading.result?.isOver == true && workspace.findingsKey == key)
+            // The list can be read again for another reason.
+            await listAgain(workspace)
+            #expect(rows.open?.reading === reading && model.selection == row && model.isOpen(row))
+
+            rows.close()
+            #expect(workspace.findingsKey.checked.measurements == key.checked.measurements + 1)
+            await listAgain(workspace)
+            #expect(broken(workspace) == nil && rows.open == nil)
+            // Without a count since then nothing moves.
+            let last = workspace.findingsKey
+            rows.close()
+            #expect(workspace.findingsKey == last)
+            workspace.closeGraphView()
+        }
+    }
+
+    /// A check that makes room for the next one does not change the list under
+    /// that one.
+    @Test func theNextCheckKeepsTheListWaiting() async throws {
+        try await withShop { workspace, shop in
+            let place = try await makeBills(in: workspace), rows = workspace.relationshipRows, key = workspace.findingsKey
+            try await count(place, in: workspace)
+            let asked = try #require(await workspace.rows(of: shop.place))
+            rows.openCheck(shop.place, asked)
+            #expect(rows.open?.place == shop.place && workspace.findingsKey == key)
+            rows.close()
+            #expect(workspace.findingsKey.checked.measurements == key.checked.measurements + 1)
         }
     }
 
@@ -260,19 +357,7 @@ struct KeptRelationshipChecksTests {
     @Test func aKeyMadeAgainShowsNothingOfItsOldTarget() async throws {
         let orders = FoundThings.table("orders"), place = RelationshipPlace.key(.constraint("orders_customer", columns: ["customer"], of: orders))
         func rows(to target: String) throws -> RelationshipRows {
-            var key = TableRules.ForeignKey(columns: ["customer"], referencedColumns: ["id"]), schema = FoundThings.shop
-            (key.name, key.referencedSchema, key.referencedTable) = ("orders_customer", "shop", target)
-            schema = SchemaSnapshot(
-                engine: schema.engine, version: schema.version, readAt: schema.readAt, schemas: schema.schemas,
-                objects: schema.objects.flatMap { object -> [SchemaSnapshot.Object] in
-                    guard object.key == orders else {
-                        return [object, .init(key: FoundThings.table("clients"), definition: object.definition, rules: object.rules)]
-                    }
-                    return [.init(key: orders, definition: object.definition, rules: TableRules(foreignKeys: [key]))]
-                },
-                facts: schema.facts
-            )
-            return try #require(place.rows(in: schema))
+            try #require(place.rows(in: FoundThings.shopWithKeys([(name: "orders_customer", target: target)])))
         }
         let stand = ReadingStand(), model = RelationshipRowsModel(
             canRead: { true }, newReading: { reading, _ in stand.model(of: reading.table, reading.measures) }

@@ -2,9 +2,9 @@ import BerryAI
 import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import BerryStore
 import Foundation
-import Synchronization
 import Testing
 
 @testable import BerryCore
@@ -17,12 +17,6 @@ import Testing
 @MainActor
 @Suite("Findings of a production database", .serialized)
 struct ProductionFindingsTests {
-    private final class Heard: Sendable {
-        private let all = Mutex<[String]>([])
-        var statements: [String] { all.withLock { $0 } }
-        func add(_ sql: String) { all.withLock { $0.append(sql) } }
-    }
-
     private struct Shop {
         let vm: WorkspaceViewModel
         let profileID: UUID
@@ -74,17 +68,17 @@ struct ProductionFindingsTests {
                 #expect(shop.model.hasLoaded && shop.model.report == nil && vm.openFindings(about: logs) == nil)
                 #expect(vm.toolScreens.insights?.isEmpty == true)
                 #expect(vm.productionOffer != nil && !vm.productionCheck.hasResult)
-                #expect(heard.statements.isEmpty, "\(heard.statements)")
+                #expect(heard.texts.isEmpty, "\(heard.texts)")
 
                 // The same ears hear the check itself.
                 try await vm.checkOnce()
-                let sent = heard.statements.count
+                let sent = heard.texts.count
                 #expect(sent > 0)
                 // What it found is shown without another statement.
                 await shop.openScreen()
                 await vm.countFindings(about: logs)
                 #expect(shop.model.report?.items.map(\.finding.table.name) == ["logs"])
-                #expect(heard.statements.count == sent)
+                #expect(heard.texts.count == sent)
             }
         }
     }
@@ -97,8 +91,8 @@ struct ProductionFindingsTests {
             let writing: Set = [
                 "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP", "ANALYZE", "VACUUM", "REINDEX", "ATTACH",
             ]
-            #expect(!heard.statements.isEmpty)
-            for sql in heard.statements {
+            #expect(!heard.texts.isEmpty)
+            for sql in heard.texts {
                 let first = sql.split { !$0.isLetter }.first.map { $0.uppercased() } ?? ""
                 #expect(!writing.contains(first), "\(sql)")
                 // The catalog names the table, and nothing reads its rows.
@@ -116,7 +110,32 @@ struct ProductionFindingsTests {
             await StatementText.$listener.withValue({ heard.add($0) }) {
                 await #expect(throws: CancellationError.self) { try await shop.vm.checkOnce() }
             }
-            #expect(heard.statements.isEmpty)
+            #expect(heard.texts.isEmpty)
+        }
+    }
+
+    /// The one reading stays, and the numbers of the rows come from the store.
+    @Test func whatIsCountedLaterIsShownWithoutAnotherReading() async throws {
+        try await withShop { shop in
+            let vm = shop.vm, session = try #require(vm.session), heard = Heard(), table = TableRef(name: "logs")
+            let columns = try await session.connection.introspector.tableDetail(table).columns
+            try await vm.checkOnce()
+            await shop.openScreen()
+            let readAt = shop.model.report?.schemaReadAt, revision = vm.productionCheck.revision
+            #expect(shop.model.report?.items.map(\.finding.check) == [.noPrimaryKey])
+
+            let evidence = Evidence(count: .exact, source: .query, readAt: FoundThings.day, rowsRead: 1)
+            let number = ReadingResult.Number(measure: .filled("msg"), value: 0, evidence: evidence)
+            guard let keep = vm.readingWork(for: TableReading(table: table, measures: [number.measure])).keep else {
+                Issue.record("nothing is kept")
+                return
+            }
+            let isKept = await keep(ReadingResult(numbers: [number], rowsRead: 1, isOver: true), columns)
+            #expect(isKept)
+            await StatementText.$listener.withValue({ heard.add($0) }) { await shop.openScreen() }
+            #expect(shop.model.report?.items.contains { $0.finding.check == .columnAlwaysEmpty } == true)
+            #expect(shop.model.report?.schemaReadAt == readAt && vm.productionCheck.revision == revision)
+            #expect(heard.texts.isEmpty, "\(heard.texts)")
         }
     }
 
@@ -202,12 +221,12 @@ struct ProductionFindingsTests {
         check.note(.init(done: 2, total: 9), of: first)
         #expect(check.isReading && check.progress?.done == 3)
         check.stop()
-        #expect(try !check.keep(Self.checked(), of: session, number: first))
+        #expect(try !check.keep(Self.checked(), of: session, number: first, counts: 0))
         check.end(first, with: DriverError.notConnected)
         #expect(!check.isReading && !check.hasResult && check.failure == nil && check.checked(of: session) == nil)
 
         let second = try check.begin().number, revision = check.revision
-        #expect(try check.keep(Self.checked(), of: session, number: second))
+        #expect(try check.keep(Self.checked(), of: session, number: second, counts: 0))
         #expect(check.hasResult && check.revision > revision && check.checked(of: session) != nil && check.checked(of: UUID()) == nil)
         check.forget()
         #expect(!check.hasResult && check.checked(of: session) == nil)
@@ -224,7 +243,7 @@ struct ProductionFindingsTests {
         #expect(check.canStart)
         let second = try check.begin()
         #expect(second.schemas == ["b"] && !check.isChoosing)
-        #expect(try check.keep(Self.checked(), of: UUID(), number: second.number))
+        #expect(try check.keep(Self.checked(), of: UUID(), number: second.number, counts: 0))
         // Asked again, it offers the choice before anything is read.
         check.start()
         #expect(check.isChoosing && !check.isReading && check.task == nil)

@@ -21,6 +21,10 @@ public final class BerryStore: Sendable {
     /// store and a single queue otherwise.
     let reader: any DatabaseReader
 
+    /// The file, for the rewrite. Nil in a store that is not opened with
+    /// `init(path:)`.
+    private let path: String?
+
     /// How many times `releaseMemory()` ran; lets a test observe the memory
     /// manager without reaching into SQLite.
     private let releases = Mutex(0)
@@ -102,18 +106,16 @@ public final class BerryStore: Sendable {
 
     /// Store at an arbitrary path — used for tests (`:memory:`).
     public init(path: String) throws {
-        var configuration = Configuration()
-        configuration.busyMode = .timeout(Self.busyTimeout)
-        // GRDB runs this on every connection it opens, the writer and each
-        // reader of a pool alike (`Configuration.prepareDatabase` in GRDB
-        // 7.11.1, https://github.com/groue/GRDB.swift/blob/v7.11.1/GRDB/Core/Configuration.swift);
-        // a test queries the vector table from many pool readers at once.
-        configuration.prepareDatabase { db in
-            try SQLiteVecExtension.install(into: db)
-        }
-        let writer = try Self.openWriter(path: path, configuration: configuration)
+        let writer = try Self.openWriter(
+            path: path, configuration: Self.configuration(busyMode: .callback(Self.waitForLock(on: path)))
+        )
+        self.path = path
         self.writer = writer
         reader = writer
+        // SQLite then overwrites what is deleted or replaced. `FAST` would
+        // leave the content of free pages
+        // (https://www.sqlite.org/pragma.html#pragma_secure_delete).
+        try writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA secure_delete = ON") }
         let isNew = try writer.writeWithoutTransaction { try !$0.tableExists("grdb_migrations") }
         try Self.retireSupersededMigrations(in: writer)
         let migrator = Self.migrator
@@ -124,30 +126,108 @@ public final class BerryStore: Sendable {
         }
         // What is left when this fails is deleted at the next opening.
         try? writer.writeWithoutTransaction { try Self.deleteOrphanedSchemaRows($0) }
-        let isFirst = Self.openedPaths.withLock { $0.insert(path).inserted }
-        // A file created by this open never held a password.
-        if isNew || isFirst { Self.eraseMaskedPasswords(in: writer, rewrites: !isNew) }
+        // A file created by this open has nothing to erase.
+        if isNew { try writer.write { try $0.execute(sql: "DELETE FROM store_maintenance") } }
     }
 
-    /// The store files that this process opened. A test takes one out to open
-    /// it as the next start of the app does.
-    static let openedPaths = Mutex<Set<String>>([])
+    private static func configuration(busyMode: Database.BusyMode) -> Configuration {
+        var configuration = Configuration()
+        configuration.busyMode = busyMode
+        // GRDB runs this on every connection it opens, the writer and each
+        // reader of a pool alike (`Configuration.prepareDatabase` in GRDB
+        // 7.11.1, https://github.com/groue/GRDB.swift/blob/v7.11.1/GRDB/Core/Configuration.swift);
+        // a test queries the vector table from many pool readers at once.
+        configuration.prepareDatabase { db in
+            try SQLiteVecExtension.install(into: db)
+        }
+        return configuration
+    }
 
-    /// Rewrites the store file once after `v40-mask-history-passwords`, and
-    /// after `v245-mask-artifact-passwords`, `replaceEditorText(with:)` and
-    /// `v247-connection-names` where they changed something, so that the file
-    /// and its WAL keep no copy of a password that was masked, encrypted or
-    /// taken out, or of one in a row deleted earlier: SQLite leaves the old
-    /// content in free pages and in the WAL
-    /// (https://www.sqlite.org/pragma.html#pragma_secure_delete). `VACUUM`
+    /// The connections that rewrite a store file in this process, by its path.
+    private static let rewrites = Mutex<[String: DatabaseQueue]>([:])
+
+    /// Runs `body`, which can keep the write lock for long, so that a write or
+    /// an opening of the file in this process interrupts it (`waitForLock`).
+    /// Fails with SQLITE_BUSY while the file is rewritten already.
+    ///
+    /// `queue` must not wait for a lock itself: a write waits for as long as
+    /// this runs.
+    static func givingWay<T>(_ queue: DatabaseQueue, at path: String, _ body: (Database) throws -> T) throws -> T {
+        let begins = rewrites.withLock { rewrites in
+            guard rewrites[path] == nil else { return false }
+            rewrites[path] = queue
+            return true
+        }
+        guard begins else { throw DatabaseError(resultCode: .SQLITE_BUSY) }
+        defer { rewrites.withLock { $0[path] = nil } }
+        return try queue.writeWithoutTransaction(body)
+    }
+
+    /// Whether the file is being rewritten. The statement of the rewrite that
+    /// runs now is interrupted.
+    private static func interruptRewrite(at path: String) -> Bool {
+        rewrites.withLock { rewrites in
+            guard let queue = rewrites[path] else { return false }
+            queue.interrupt()
+            return true
+        }
+    }
+
+    /// Lets a connection wait up to `timeout` for another one's lock on the
+    /// file. A rewrite in this process is interrupted, and its time does not
+    /// count.
+    ///
+    /// SQLite asks again until it has the lock. An interruption has no effect
+    /// when no statement runs (https://www.sqlite.org/c3ref/interrupt.html),
+    /// so one alone could come just before `VACUUM` starts. Nor does `VACUUM`
+    /// react while it copies the new pages back (`sqlite3_backup_step` in
+    /// https://github.com/sqlite/sqlite/blob/version-3.51.0/src/backup.c). A
+    /// write waits for that step, and must not fail because of it.
+    static func waitForLock(on path: String, timeout: TimeInterval = busyTimeout) -> Database.BusyCallback {
+        let end = Mutex(SuspendingClock.now)
+        return { tries in
+            let isRewritten = Self.interruptRewrite(at: path)
+            let now = SuspendingClock.now
+            let isInTime = end.withLock { end in
+                if tries == 0 || isRewritten { end = now + .seconds(timeout) }
+                return now < end
+            }
+            guard isRewritten || isInTime else { return false }
+            Thread.sleep(forTimeInterval: 0.005)
+            return true
+        }
+    }
+
+    /// How often the rewrite of the file is tried before it is left alone for
+    /// `rewritePause`.
+    static let rewriteTries = 3
+    static let rewritePause: TimeInterval = 7 * 86_400
+    /// A larger file is rewritten by `rewriteFile()` alone: another process
+    /// that writes meanwhile waits for `busyTimeout` only, and cannot stop it.
+    /// A write of this process waits for the last step of `VACUUM`, which took
+    /// up to 0.5 s for 200 MB and 2.7 s for 1 GB (SQLite 3.54, Apple silicon).
+    static let rewriteLimit = 100 << 20
+
+    /// Rewrites the store file when content was deleted or replaced of which
+    /// it must keep no copy, such as an encrypted text or the text of a
+    /// routine. `secure_delete` overwrites such content, but SQLite can leave
+    /// parts of short rows in the pages it moves them between. `VACUUM`
     /// cannot run inside a transaction
-    /// (https://www.sqlite.org/lang_vacuum.html), so the migration cannot do
-    /// it and leaves a row in `store_maintenance` instead. The row goes only
-    /// once both steps worked. A failure, such as a full disk or the MCP
-    /// helper reading the WAL past the busy timeout, never fails the open:
-    /// the store is usable, and the next start tries again. Only the first
-    /// store that a process opens on a file does this: a window or a panel
-    /// opened later would wait for the whole file to be written.
+    /// (https://www.sqlite.org/lang_vacuum.html), so whoever deletes the
+    /// content leaves the task `erase-masked-passwords` in `store_maintenance`
+    /// in the same transaction, and this does it later.
+    ///
+    /// It gives way to a write and to an opening of the file by this process,
+    /// and to a lock or a reader of any other, and then returns true: it can
+    /// be called again after a while. It never throws, because the store is
+    /// usable without it.
+    ///
+    /// The rewrite can be put off. It does not start without enough free
+    /// space, or for a file above `rewriteLimit`. A try is written down before
+    /// it starts, so one that is killed counts as well, and after
+    /// `rewriteTries` of them it waits `rewritePause`, also with an order that
+    /// comes meanwhile. Whoever says that content is gone has to ask
+    /// `deletedContent()`.
     ///
     /// `VACUUM` may renumber the rows of a table without an `INTEGER PRIMARY
     /// KEY`, and sqlite-vec finds a vector chunk by such a number. SQLite
@@ -155,23 +235,163 @@ public final class BerryStore: Sendable {
     /// has for its `rowid PRIMARY KEY` column (`xferOptimization` in
     /// https://sqlite.org/src/file/src/insert.c); a test reads the vectors
     /// back after the rewrite.
-    private static func eraseMaskedPasswords(in writer: any DatabaseWriter, rewrites: Bool) {
-        let task = "erase-masked-passwords"
+    @discardableResult
+    public func eraseDeletedContent() -> Bool {
+        eraseDeletedContent(now: Date(), freeSpace: Self.freeSpace(atPath:))
+    }
+
+    @discardableResult
+    func eraseDeletedContent(now: Date, limit: Int = BerryStore.rewriteLimit, freeSpace: (String) -> Int?) -> Bool {
+        (try? rewriteFile(now: now, limit: limit, freeSpace: freeSpace)) ?? false
+    }
+
+    /// The volume lacks the space for `rewriteFile()`.
+    public struct NotEnoughSpace: Error, Equatable {
+        public let neededBytes: Int
+    }
+
+    /// The same for a person who asks for it, whatever the size of the file
+    /// and also during `rewritePause`. It gives way to writes as well, except
+    /// in its last step, which takes longer for a larger file. It must not run
+    /// on the main actor.
+    ///
+    /// Returns true when it gave way and can be called again. Throws
+    /// `NotEnoughSpace`, or what SQLite reports.
+    public func rewriteFile() throws -> Bool {
+        try rewriteFile(now: Date(), limit: nil, freeSpace: Self.freeSpace(atPath:))
+    }
+
+    /// `limit` is nil when a person asks for it.
+    func rewriteFile(now: Date, limit: Int?, freeSpace: (String) -> Int?) throws -> Bool {
+        // Opening a file that was removed would create an empty one.
+        guard writer != nil, let path, FileManager.default.fileExists(atPath: path) else { return false }
         do {
-            try writer.writeWithoutTransaction { db in
-                guard try Bool.fetchOne(
-                    db, sql: "SELECT EXISTS (SELECT 1 FROM store_maintenance WHERE task = ?)", arguments: [task]
-                ) == true else { return }
-                if rewrites {
-                    try db.execute(sql: "VACUUM")
-                    // The first column is 1 when a reader kept the
-                    // checkpoint from finishing
-                    // (https://www.sqlite.org/pragma.html#pragma_wal_checkpoint).
-                    guard try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") == 0 else { return }
+            // A connection of its own: interrupting that of the store would
+            // also end the reads of its pool.
+            let queue = try DatabaseQueue(path: path, configuration: Self.configuration(busyMode: .immediateError))
+            if try write({ try Self.startsRewrite($0, now: now, limit: limit, freeSpace: freeSpace) }) {
+                do {
+                    try Self.givingWay(queue, at: path) { try $0.execute(sql: "VACUUM") }
+                } catch {
+                    if Self.gaveWay(error) {
+                        try? write { try Self.takeBackTry($0) }
+                    } else {
+                        // The pages it wrote before it failed, for example on
+                        // a full disk, would keep the WAL large.
+                        _ = try? Self.givingWay(queue, at: path) { try Self.emptyWAL($0) }
+                    }
+                    throw error
                 }
-                try db.execute(sql: "DELETE FROM store_maintenance WHERE task = ?", arguments: [task])
+                // `empty-wal` is left, which can wait for a reader without a
+                // second rewrite.
+                try write { try $0.execute(sql: "DELETE FROM store_maintenance WHERE task = 'rewrite-file'") }
             }
-        } catch {}
+            // Also for a file that is not rewritten.
+            let tasks = try read { try String.fetchSet($0, sql: "SELECT task FROM store_maintenance") }
+            guard tasks.contains("empty-wal") else { return false }
+            guard try Self.givingWay(queue, at: path, { try Self.emptyWAL($0) }) else { return true }
+            try write { try $0.execute(sql: "DELETE FROM store_maintenance WHERE task = 'empty-wal'") }
+            return false
+        } catch {
+            guard Self.gaveWay(error) else { throw error }
+            return true
+        }
+    }
+
+    private static func gaveWay(_ error: any Error) -> Bool {
+        let code = (error as? DatabaseError)?.resultCode
+        return code == .SQLITE_INTERRUPT || code == .SQLITE_BUSY
+    }
+
+    /// One that gave way does not count.
+    static func takeBackTry(_ db: Database) throws {
+        try db.execute(sql: """
+            UPDATE store_maintenance SET tries = CASE tries WHEN 0 THEN ? ELSE tries - 1 END, notBefore = NULL WHERE task = 'rewrite-file'
+            """, arguments: [rewriteTries - 1])
+    }
+
+    /// Whether the file can still hold parts of deleted content that it must
+    /// keep no copy of.
+    public enum DeletedContent: Sendable, Equatable {
+        /// Nothing is ordered to be erased. Other deletions, such as that of
+        /// old history, order nothing and can still be in the WAL.
+        case erased
+        /// `eraseDeletedContent()` goes on with it.
+        case waiting
+        /// Parts can still be in the file, which is too large to be rewritten
+        /// unless a person asks (`rewriteFile()`). That holds from the moment
+        /// it is ordered.
+        case fileTooLarge
+    }
+
+    public func deletedContent() throws -> DeletedContent { try deletedContent(limit: Self.rewriteLimit) }
+
+    func deletedContent(limit: Int) throws -> DeletedContent {
+        try read { db in
+            let tasks = try String.fetchSet(db, sql: "SELECT task FROM store_maintenance")
+            if tasks.isEmpty { return .erased }
+            // Without either only the WAL is left, which any size allows.
+            let isRewriteLeft = !tasks.isDisjoint(with: ["erase-masked-passwords", "rewrite-file"])
+            return try isRewriteLeft && Self.fileSize(db) > limit ? .fileTooLarge : .waiting
+        }
+    }
+
+    private static func fileSize(_ db: Database) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size") ?? 0
+    }
+
+    /// Whether the file has to be rewritten and can be now, with this try
+    /// written down. Runs in a transaction.
+    ///
+    /// The order to erase becomes the tasks `rewrite-file` and `empty-wal`,
+    /// also when the rewrite has to wait. What is deleted from then on is an
+    /// order of its own and does not end with these.
+    static func startsRewrite(
+        _ db: Database, now: Date, limit: Int? = BerryStore.rewriteLimit, freeSpace: (String) -> Int?
+    ) throws -> Bool {
+        try db.execute(sql: "DELETE FROM store_maintenance WHERE task = 'erase-masked-passwords'")
+        if db.changesCount > 0 {
+            // A rewrite that is waiting keeps its tries and its pause.
+            try db.execute(sql: "INSERT OR IGNORE INTO store_maintenance (task) VALUES ('rewrite-file'), ('empty-wal')")
+        }
+        guard let row = try Row.fetchOne(db, sql: "SELECT tries, notBefore FROM store_maintenance WHERE task = 'rewrite-file'")
+        else { return false }
+        let size = try fileSize(db)
+        if let limit {
+            // One from further ahead was written while the clock was wrong.
+            if let end: Date = row["notBefore"], end > now, end <= now.addingTimeInterval(rewritePause) { return false }
+            guard size <= limit else { return false }
+        }
+
+        // `VACUUM` needs up to twice the size of the file: for the copy, and
+        // for the WAL that takes its pages.
+        let path = try String.fetchOne(db, sql: "SELECT file FROM pragma_database_list WHERE name = 'main'") ?? ""
+        let margin = 64 << 20
+        let needed = 2 * size + margin
+        guard let free = freeSpace(path), free >= needed else {
+            if limit == nil { throw NotEnoughSpace(neededBytes: needed) }
+            return false
+        }
+
+        let tries = (row["tries"] as Int) + 1
+        let isLast = tries >= rewriteTries
+        let notBefore: Date? = isLast ? now.addingTimeInterval(rewritePause) : nil
+        try db.execute(
+            sql: "UPDATE store_maintenance SET tries = ?, notBefore = ? WHERE task = 'rewrite-file'",
+            arguments: [isLast ? 0 : tries, notBefore]
+        )
+        return true
+    }
+
+    /// False when a reader kept the WAL from being emptied: the first column
+    /// is 1 then (https://www.sqlite.org/pragma.html#pragma_wal_checkpoint).
+    private static func emptyWAL(_ db: Database) throws -> Bool {
+        try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") == 0
+    }
+
+    /// Nil when the volume does not tell it.
+    private static func freeSpace(atPath path: String) -> Int? {
+        try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
     }
 
     /// A pool for a store file, which puts the file in WAL mode and reads
@@ -226,12 +446,14 @@ public final class BerryStore: Sendable {
     init(dbQueue: DatabaseQueue) {
         writer = dbQueue
         reader = dbQueue
+        path = nil
     }
 
     /// A store that only reads, as `openReadOnly(path:)` returns.
     private init(reader: any DatabaseReader) {
         writer = nil
         self.reader = reader
+        path = nil
     }
 
     /// `init(path:)` failure modes of its own. Any other failure to open the
@@ -1162,7 +1384,7 @@ public final class BerryStore: Sendable {
             // clear, in the statement and in a syntax error quoting it.
             try HistoryPasswordMigration.maskPasswords(db)
             // Work an open store still has to do outside any transaction;
-            // `eraseMaskedPasswords(in:rewrites:)` does this one.
+            // `eraseDeletedContent()` does this one.
             try db.create(table: "store_maintenance") { t in
                 t.primaryKey("task", .text)
             }
@@ -1502,6 +1724,15 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v252-measurement", migrate: createMeasurements)
+        migrator.registerMigration("v253-routines", migrate: createRoutines)
+        migrator.registerMigration("v254-mask-routine-texts") { db in
+            if try HistoryPasswordMigration.maskPasswords(db, by: .routines) { try ArtifactPasswordMigration.orderRewrite(db) }
+            try ArtifactPasswordMigration.maskPasswords(db, by: .routines)
+        }
+        migrator.registerMigration("v255-read-history-again") { db in
+            if try HistoryPasswordMigration.maskPasswords(db, by: .statements) { try ArtifactPasswordMigration.orderRewrite(db) }
+            try ArtifactPasswordMigration.maskPasswords(db, by: .statements)
+        }
         return migrator
     }
 
@@ -2742,13 +2973,14 @@ public final class BerryStore: Sendable {
     }
 
     /// The saves that hold a plan which can be shown and compared, newest
-    /// first: all of them, or those of one query of a connection.
+    /// first: all of them, or those of one query of a connection. Among all of
+    /// them is also a save of a plan alone that lost it, for its note.
     public func savedPlans(of query: (profileID: UUID, hash: String)? = nil) throws -> [SavedPlanRecord] {
         try read { db in
-            let isOfQuery = query == nil ? "" : "AND profileID = ? AND queryHash = ?"
+            let which = query == nil ? "isPlanOnly OR keptPlan IS NOT NULL" : "keptPlan IS NOT NULL AND profileID = ? AND queryHash = ?"
             return try SavedPlanRecord.fetchAll(db, sql: """
                 SELECT id, profileID, sql, ts, durationMS, planKind, isPlanOnly, note, databaseName, isDatabaseKnown FROM query_replay
-                WHERE keptPlan IS NOT NULL \(isOfQuery) ORDER BY ts DESC
+                WHERE \(which) ORDER BY ts DESC
                 """, arguments: query.map { [$0.profileID, $0.hash] } ?? [])
         }
     }

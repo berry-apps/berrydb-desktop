@@ -6,10 +6,18 @@ import Observation
 
 /// A relationship whose rows can be looked at.
 enum RelationshipPlace: Hashable {
-    /// One that no foreign key declares.
+    /// One that no foreign key declares, or one of a key without a name.
     case columns(RelationshipSubject)
-    /// The foreign key of a finding, which is off or was not checked.
+    /// A foreign key by its name.
     case key(SchemaAnnotation.Place)
+
+    init(_ item: RowsToCheck.Item) { self = Self.of(item.subject, at: item.key) }
+
+    /// - Parameter key: where a foreign key declares it. Without a name another
+    ///   one can stand there, with rows of its own.
+    private static func of(_ subject: RelationshipSubject, at key: SchemaAnnotation.Place?) -> Self {
+        if let key, !key.isOfUnnamedConstraint { .key(key) } else { .columns(subject) }
+    }
 
     /// Nil for a finding that is about no relationship.
     init?(_ finding: Finding) {
@@ -17,20 +25,37 @@ enum RelationshipPlace: Hashable {
         case .likelyRelationship:
             guard let subject = RelationshipSubject(finding) else { return nil }
             self = .columns(subject)
-        // Nil is a foreign key.
+        // Each of several has rows of its own, and the first is shown.
+        case .rowsWithoutParent(let checks, let isDeclared):
+            guard let subject = checks.first.flatMap({ RelationshipSubject($0.key) }) else { return nil }
+            self = Self.of(subject, at: isDeclared ? finding.place : nil)
+        // Nil is a foreign key. A server that can have one of these has a name
+        // for each.
         case .constraintOff(nil), .constraintUnchecked(nil): self = .key(finding.place)
-        case .constraintOff, .constraintUnchecked, .keyNearLimit, .oldTransactionIDs, .indexBroken, .noPrimaryKey, .keyTypeDiffers,
-             .referenceCycle, .indexRepeated, .indexIdle, .foreignKeyUnindexed, .upkeepBehind:
+        case .constraintOff, .constraintUnchecked, .keyNearLimit, .oldTransactionIDs, .indexBroken, .noPrimaryKey, .columnAlwaysEmpty,
+             .keyTypeDiffers, .referenceCycle, .indexRepeated, .indexIdle, .foreignKeyUnindexed, .upkeepBehind:
             return nil
         }
     }
 
+    /// Whether `finding` tells of its rows. It can be about several
+    /// relationships of the same columns.
+    func isFound(in finding: Finding) -> Bool {
+        guard case .rowsWithoutParent(let checks, _) = finding.detail else { return false }
+        return switch self {
+        case .columns(let subject): checks.contains { RelationshipSubject($0.key) == subject }
+        case .key(let place): finding.place == place
+        }
+    }
+
     /// What the numbers are kept for. A foreign key can be made again with
-    /// another target, so before its rows are known nobody can tell.
-    func subject(of rows: RelationshipRows?) -> RelationshipSubject? {
+    /// another target, so once its rows are known they count.
+    ///
+    /// - Parameter known: the relationship as far as it is known without them.
+    func subject(of rows: RelationshipRows?, or known: RelationshipSubject? = nil) -> RelationshipSubject? {
         switch self {
         case .columns(let subject): subject
-        case .key: rows?.subject
+        case .key: rows?.subject ?? known
         }
     }
 
@@ -117,6 +142,9 @@ final class RelationshipRowsModel {
         let subject: RelationshipSubject
         let rows: RelationshipRows
         let reading: ReadingModel
+        /// The row of Insights that has the panel: a relationship can be in
+        /// several. Nil on a diagram.
+        fileprivate(set) var row: FindingsModel.RowID?
     }
 
     /// Without it no button offers a check.
@@ -127,6 +155,9 @@ final class RelationshipRowsModel {
     @ObservationIgnored var newReading: @MainActor (TableReading, RelationshipCheck.Marks?) -> ReadingModel?
     /// Puts a statement in an editor and does not run it.
     @ObservationIgnored var openStatement: @MainActor (String) -> Void = { _ in }
+    /// Hears that no check is open any more. One that makes room for another
+    /// is not told.
+    @ObservationIgnored var onClose: @MainActor () -> Void = {}
     /// One at a time. It is held here and not by its row, since the rows of a
     /// list come and go while it reads.
     private(set) var open: Open?
@@ -142,25 +173,31 @@ final class RelationshipRowsModel {
     }
 
     /// Shows what a check of `rows` takes. Nothing is read before a click
-    /// there. The check of another relationship ends.
-    func openCheck(_ place: RelationshipPlace, _ rows: RelationshipRows) {
-        guard open?.place != place, let subject = place.subject(of: rows), let asked = rows.reading,
+    /// there. The check of another relationship ends, and that of this one moves
+    /// to `row`.
+    func openCheck(_ place: RelationshipPlace, _ rows: RelationshipRows, in row: FindingsModel.RowID? = nil) {
+        guard open?.place != place else {
+            open?.row = row
+            return
+        }
+        guard let subject = place.subject(of: rows), let asked = rows.reading,
               let reading = newReading(asked, rows.marks) else { return }
-        close()
+        open?.reading.close()
         // Also when the row is out of sight, or its screen was closed before
         // the last result.
         reading.onEnd = { [known, connection = known.connection] result, _, _ in
             if known.connection == connection { known.note(rows.check(result), of: subject) }
         }
-        open = Open(place: place, subject: subject, rows: rows, reading: reading)
+        open = Open(place: place, subject: subject, rows: rows, reading: reading, row: row)
     }
 
     /// Ends the check, unless `isShown` says that its row is still there. What
     /// it counted until then stays.
-    func close(unless isShown: (RelationshipPlace) -> Bool = { _ in false }) {
-        guard let open, !isShown(open.place) else { return }
+    func close(unless isShown: (Open) -> Bool = { _ in false }) {
+        guard let open, !isShown(open) else { return }
         open.reading.close()
         self.open = nil
+        onClose()
     }
 
     /// The one to show, and while the rows are being read what they say so far.
@@ -169,6 +206,15 @@ final class RelationshipRowsModel {
         let check = open.rows.check(result)
         return check.rows == nil ? checks[subject] : check
     }
+
+    /// The relationship that `RelationshipRowsView` shows below `finding`.
+    static func subject(beside finding: Finding) -> RelationshipSubject? {
+        guard case .rowsWithoutParent(let checks, _) = finding.detail else { return RelationshipSubject(finding) }
+        return checks.first.flatMap { RelationshipSubject($0.key) }
+    }
+
+    /// What it says there, so that the text above leaves it out.
+    func check(beside finding: Finding) -> RelationshipCheck? { Self.subject(beside: finding).flatMap { check(of: $0) } }
 
     /// For another connection.
     func reset() {

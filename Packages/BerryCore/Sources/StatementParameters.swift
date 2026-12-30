@@ -58,7 +58,9 @@ public enum StatementParameters {
         }
     }
 
-    private static func isSQL(_ driver: DriverID) -> Bool {
+    /// Whether the statements of the engine are SQL. Those of DynamoDB are
+    /// PartiQL.
+    package static func isSQL(_ driver: DriverID) -> Bool {
         [.postgres, .mysql, .sqlite, .libsql, .sqlserver, .dynamodb].contains(driver)
     }
 

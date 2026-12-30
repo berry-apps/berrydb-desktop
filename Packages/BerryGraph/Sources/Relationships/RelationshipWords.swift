@@ -11,10 +11,11 @@ public enum RelationshipWords {
     }
 
     static func lines(_ check: RelationshipCheck, spoken text: FindingWords.Speech) -> [String] {
-        [matches(check, text), doubts(check, text), declaration(check, text)].filter { !$0.isEmpty }.map { $0.joined(separator: " ") }
+        [matches(check, text), doubts(check, text), [declaration(check.declaration, text)]].filter { !$0.isEmpty }.map { $0.joined(separator: " ") }
     }
 
-    private static func matches(_ check: RelationshipCheck, _ text: FindingWords.Speech) -> [String] {
+    /// What was counted, in sentences.
+    static func matches(_ check: RelationshipCheck, _ text: FindingWords.Speech) -> [String] {
         let parent = FindingWords.shown(check.key.target, from: check.key.source.database)
         var sentences: [String] = []
         if let rows = check.rows, let missing = check.withoutParent {
@@ -92,14 +93,20 @@ public enum RelationshipWords {
         }
     }
 
-    private static func declaration(_ check: RelationshipCheck, _ text: FindingWords.Speech) -> [String] {
-        switch check.declaration {
-        case nil: [text("It was not read whether a foreign key declares it.")]
-        case .notDeclared?: [text("No foreign key declares it.")]
-        case .enforced?: [text("A foreign key declares it, and the server enforces it.")]
-        case .notEnforced?: [text("A foreign key declares it, but the server does not enforce it.")]
-        case .notChecked?: [text("A foreign key declares it, but the server has not checked every row.")]
-        case .declared?: [text("A foreign key declares it. The database does not say whether every row was checked.")]
+    /// Whether a foreign key declares it, and what the server says of that key.
+    /// It is the last of `lines`.
+    package static func declaration(_ declaration: RelationshipCheck.Declaration?, in language: FindingWords.Language = .ofTheApp) -> String {
+        Self.declaration(declaration, FindingWords.Speech(language))
+    }
+
+    static func declaration(_ declaration: RelationshipCheck.Declaration?, _ text: FindingWords.Speech) -> String {
+        switch declaration {
+        case nil: text("It was not read whether a foreign key declares it.")
+        case .notDeclared?: text("No foreign key declares it.")
+        case .enforced?: text("A foreign key declares it, and the server enforces it.")
+        case .notEnforced?: text("A foreign key declares it, but the server does not enforce it.")
+        case .notChecked?: text("A foreign key declares it, but the server has not checked every row.")
+        case .declared?: text("A foreign key declares it. The database does not say whether every row was checked.")
         }
     }
 }

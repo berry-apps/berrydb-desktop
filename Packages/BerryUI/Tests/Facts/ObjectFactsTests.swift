@@ -66,7 +66,8 @@ struct ObjectFactsTests {
 
     @Test(arguments: [
         (Evidence.Source.catalog, "read from the catalog of the server."), (.counters(since: nil), "from the counters of the server."),
-        (.names, "concluded from names and types."), (.unknown, "from a source that this version of the app does not know."),
+        (.names, "concluded from names and types."), (.definitionText, "found by the app in the text of a definition."),
+        (.unknown, "from a source that this version of the app does not know."),
     ])
     func aNumberSaysWhereItComesFrom(source: Evidence.Source, basis: String) async {
         let stats = TableStats(
@@ -124,6 +125,22 @@ struct ObjectFactsTests {
         #expect(said.contains(words), "\(said)")
     }
 
+    /// The page names the account that a routine runs as, for the person alone.
+    @Test func accountsAreNotInFacts() async {
+        let server = ObjectServer()
+        server.change { $0.routines = [ListedRoutines.closeMonth] }
+        let tab = ObjectTabState(
+            ObjectSamples.object("close_month", .procedure), at: .overview, driver: .postgres, database: "shop", reader: server.reader
+        )
+        tab.show(.overview)
+        await tab.waitUntilRead()
+        #expect(tab.routines.value?.first?.entry.facts.runsAs == .owner(ListedRoutines.owner))
+        let said = text(TabFacts(tab, everything))
+        #expect(!said.contains(ListedRoutines.owner) && !said.contains("audit_log"), "\(said)")
+        #expect(!said.contains("Rows:"), "\(said)")
+        #expect(said.contains("What it uses and its properties are on the screen and are not given."))
+    }
+
     @Test(arguments: [SchemaObjectKind.function, .procedure])
     func theSourceOfARoutineIsNotGiven(kind: SchemaObjectKind) async {
         let tab = await state(of: ObjectSamples.object("ship", kind), definition: "CREATE \(kind.rawValue) ship() AS 'zq918273'")
@@ -140,6 +157,27 @@ struct ObjectFactsTests {
         #expect(said.contains("CREATE TRIGGER stamp") && said.contains("zq918273"), "\(said)")
         #expect(!said.contains("ann") && !said.contains("10.0.0.5"), "\(said)")
         #expect(!kept.contains("zq918273"), "\(kept)")
+    }
+
+    /// MySQL gives the body of a trigger without the words that create it.
+    @Test(arguments: [
+        "BEGIN SET @api_key = 'zq918273'; SET NEW.note = 'as before'; END",
+        "CREATE TRIGGER stamp BEFORE INSERT ON orders FOR EACH ROW BEGIN SET @api_key = 'zq918273'; SET NEW.note = 'as before'; END",
+    ])
+    func theDefinitionOfATriggerIsMaskedAsARoutine(source: String) async {
+        let tab = await state(of: ObjectSamples.object("stamp", .trigger), driver: .mysql, definition: source)
+        let said = text(TabFacts(tab, everything)), kept = text(TabFacts(tab, masked))
+        #expect(said.contains("SET @api_key = '\(SQLSecretRedactor.mask)'") && said.contains("as before"), "\(said)")
+        #expect(!said.contains("zq918273") && !kept.contains("zq918273"), "\(said)")
+    }
+
+    @Test func aTriggerWhoseQuotesDoNotCloseIsNotGiven() async {
+        let tab = await state(of: ObjectSamples.object("stamp", .trigger), driver: .mysql, definition: "BEGIN SET @a = 'zq918273; END")
+        for reader in [everything, masked] {
+            let said = text(TabFacts(tab, reader))
+            #expect(said.contains("The definition is not given: where its quotes end is not clear."), "\(said)")
+            #expect(!said.contains("zq918273"), "\(said)")
+        }
     }
 
     /// Spider keeps the host and the account in the comment of a table.

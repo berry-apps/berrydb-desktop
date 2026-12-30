@@ -46,6 +46,13 @@ struct ServerQuestionTests {
         #expect(sheet(earlier).builtProfile().recognition == .earlier)
     }
 
+    @Test func theSheetKeepsWhetherTextsAreStored() {
+        #expect(sheet(nil).builtProfile().keepsRoutineTexts)
+        var without = profile()
+        without.keepsRoutineTexts = false
+        #expect(!sheet(without).builtProfile().keepsRoutineTexts)
+    }
+
     /// Saving an older connection for another reason changes no sealed field.
     @Test func aModeByHandStaysAsItIsStored() {
         var chosen = profile()

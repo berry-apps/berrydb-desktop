@@ -1,4 +1,5 @@
 import BerryAI
+import BerryCore
 import BerryDriverKit
 import BerryGraph
 import Foundation
@@ -30,20 +31,30 @@ extension TabFacts {
         if tab.driver == .dynamodb {
             lines.append("The columns are only the attributes of keys and indexes. DynamoDB describes no others.")
         }
-        if tab.hasOverview {
+        if tab.hasRows {
             lines += Self.numbers(of: tab, reader)
             lines += Self.counted(on: tab)
+        } else if tab.section == .overview {
+            // The page also names the account that it runs as.
+            lines.append("What it uses and its properties are on the screen and are not given.")
         }
 
         var entries: [Entry] = []
         switch object.kind {
         case .function, .procedure: lines.append("The source of a function or procedure is not given.")
         case .table, .view, .trigger, .index:
-            if let text = tab.definition.value, !text.isEmpty {
-                entries.append(Entry(.text, "definition") {
-                    "Definition: \(reader.own(QueryToolExecutor.withoutAccounts(text), knowing: known, limit: 12_000))"
-                })
+            guard var text = tab.definition.value, !text.isEmpty else { break }
+            text = QueryToolExecutor.withoutAccounts(text)
+            if object.kind == .trigger {
+                // MySQL gives the body without the words that tell a trigger.
+                guard let masked = SQLSecretRedactor.redact(routine: text, driver: tab.driver) else {
+                    lines.append("The definition is not given: where its quotes end is not clear.")
+                    break
+                }
+                text = masked
             }
+            let definition = text
+            entries.append(Entry(.text, "definition") { "Definition: \(reader.own(definition, knowing: known, limit: 12_000))" })
         }
         for column in detail?.columns ?? [] {
             entries.append(Entry(.column, column.name) {
@@ -83,6 +94,7 @@ extension TabFacts {
             case (_, .catalog?): "read from the catalog of the server."
             case (_, .counters?): "from the counters of the server."
             case (_, .names?): "concluded from names and types."
+            case (_, .definitionText?): "found by the app in the text of a definition."
             case (_, .unknown?): "from a source that this version of the app does not know."
             case (.exact, _): "counted."
             case (.estimate, _), (.notCounted, _): "an estimate of the database."

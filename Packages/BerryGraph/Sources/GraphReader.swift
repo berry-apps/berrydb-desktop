@@ -67,6 +67,9 @@ public struct GraphReader: Sendable {
         public let lastErrorCode: String?
         /// When rules were read for the first time.
         public var rulesFrom: Date?
+        /// Since when changes of routines are known. Nil when no routines
+        /// were read yet.
+        public var routinesFrom: Date?
     }
 
     /// A page of current objects. `names` narrows it to objects whose name
@@ -268,7 +271,8 @@ public struct GraphReader: Sendable {
             },
             hint: record?.hint,
             lastErrorCode: record?.lastErrorCode,
-            rulesFrom: record?.rulesFrom
+            rulesFrom: record?.rulesFrom,
+            routinesFrom: record?.routinesFrom
         )
     }
 

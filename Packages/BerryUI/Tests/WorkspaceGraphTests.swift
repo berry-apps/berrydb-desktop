@@ -272,8 +272,12 @@ struct WorkspaceGraphTests {
         try execute("CREATE TABLE logs (msg TEXT)", inStoreAt: path)
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: path)
-        await vm.connect(profile: profile)
         let store = try #require(vm.store)
+        // What was counted in the rows is kept only for a saved connection.
+        // Without it nobody knows whether anything was, which the review says.
+        try store.save(profile)
+        vm.reloadProfiles()
+        await vm.connect(profile: profile)
         let place = Self.place(of: profile)
         try await until { (try? store.latestDailyReview(profileID: profile.id, place: place)) != nil }
 
@@ -281,6 +285,7 @@ struct WorkspaceGraphTests {
         #expect(review.warningCount == 1 && review.criticalCount == 0 && review.seesEverything == nil)
         let without = try #require(review.checksNotRun)
         // SQLite has nothing for the others, which is no check that is missing.
+        // Neither is one of rows that nobody asked for.
         #expect(without.isEmpty, "\(without)")
         vm.disconnect()
     }
@@ -1132,7 +1137,9 @@ struct WorkspaceGraphTests {
         vm.beforeClosingConnections = { await hold.wait() }
         vm.closeWorkspace()
         let quit = Task { @MainActor in
-            await WorkspaceViewModel.closeMetadataConnections(of: WorkspaceViewModel.openWorkspaces.allObjects)
+            // The closed window has left the open ones, and those that other
+            // suites have open must keep their connections.
+            await WorkspaceViewModel.closeMetadataConnections(of: [])
             await hold.markQuitReturned()
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -1213,6 +1220,8 @@ struct WorkspaceGraphTests {
         #expect(first.passGate === second.passGate)
         #expect(first.embeddingDrains === second.embeddingDrains)
         #expect(first.passGate !== elsewhere.passGate)
+        #expect(first.routineHarvest === second.routineHarvest)
+        #expect(first.routineHarvest !== elsewhere.routineHarvest)
         #expect(first.embeddingDrains !== elsewhere.embeddingDrains)
 
         // What one of them changes is shown in the other.

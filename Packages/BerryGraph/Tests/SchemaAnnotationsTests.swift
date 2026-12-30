@@ -687,6 +687,51 @@ struct SchemaAnnotationsTests {
         #expect(try Annotated(.postgres, catalog: "shop_old", [blue]).opened("shop").keptElsewhere(for: objects).isEmpty)
     }
 
+    /// The rule by which a person is asked before an entry leaves the Mac.
+    @Test func whatNoScreenShowsIsTold() {
+        let index = Annotated.index("orders_note"), column = Annotated.place("orders", "customer_id"), none = SchemaAnnotation.Screens()
+        let shown = [
+            Annotated.entry("Orders"), Annotated.entry("Who ordered", at: column, field: .description, state: .suggested, source: .rule),
+            Annotated.entry("Orders", state: .init(rawValue: "asked")), Annotated.entry("Orders", more: #"{"reviewed_by":"Binh"}"#),
+            Annotated.answer("For the audit", to: .indexIdle, at: index, state: .dismissed),
+            Annotated.entry("customers (id)", at: column, field: .refersTo),
+            Annotated.entry("people (id)", at: column, field: .refersNotTo, state: .dismissed),
+            // It is listed as one that this version cannot use.
+            Annotated.entry("anything * else", at: column, field: .refersTo),
+        ]
+        #expect(shown.filter { !$0.isShown(by: none) }.isEmpty)
+        let kept = [
+            Annotated.entry("Blue", field: Self.colour), Annotated.entry("Blue", at: column, field: Self.colour, state: .dismissed),
+            Annotated.answer("A log", to: .init(rawValue: "of_a_later_version"), at: Annotated.place()),
+            Annotated.entry("Next number", at: Annotated.place("orders_id_seq", kind: "sequence")),
+            // Only an answer has a place on the screen at an index, and only
+            // what a person said about a relationship is listed.
+            Annotated.entry("Notes", at: index), Annotated.entry("customers (id)", at: column, field: .refersTo, state: .suggested, source: .rule),
+        ]
+        #expect(kept.filter { $0.isShown(by: none) }.isEmpty)
+    }
+
+    /// Whoever embeds the workspace has screens of its own.
+    @Test func whatAnAddedScreenShowsCountsAsShown() {
+        let sample = SchemaAnnotation.Field(rawValue: "sample"), column = Annotated.place("orders", "customer_id")
+        let screens = SchemaAnnotation.Screens(fields: [Self.colour], fieldsWithRowValues: [sample], kinds: ["palette": [.description]])
+        let palette = Annotated.place("warm", kind: "palette")
+        let shown = [
+            Annotated.entry("Blue", field: Self.colour), Annotated.entry("Blue", at: column, field: Self.colour),
+            Annotated.entry("17", at: column, field: sample), Annotated.entry("Red to yellow", at: palette, field: .description),
+            Annotated.entry("Orders"),
+        ]
+        #expect(shown.filter { !$0.isShown(by: screens) }.isEmpty)
+        let kept = [
+            Annotated.entry("Round", field: .init(rawValue: "shape")),
+            // A kind has a screen for the fields that are named with it.
+            Annotated.entry("Blue", at: palette, field: Self.colour), Annotated.entry("Warm", at: palette),
+            Annotated.entry("Next number", at: Annotated.place("orders_id_seq", kind: "sequence"), field: .description),
+            Annotated.entry("Blue", at: Annotated.index("orders_note"), field: Self.colour),
+        ]
+        #expect(kept.filter { $0.isShown(by: screens) }.isEmpty)
+    }
+
     // MARK: Moving
 
     @Test func followsARenameOfATableAndAColumn() throws {

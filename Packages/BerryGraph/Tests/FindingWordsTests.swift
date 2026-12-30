@@ -28,6 +28,20 @@ struct FindingWordsTests {
         finding(try #require(Finding.Detail.nearLimit(use)), at: column("id"))
     }
 
+    /// What the rows of `orders` say about one of its columns, or two.
+    private static func check(
+        _ withoutParent: Int64, _ count: Evidence.Count = .exact, to table: String = "customers", over columns: [String] = ["customer_id"]
+    ) -> RelationshipCheck {
+        RelationshipCheck(
+            key: ForeignKeyConstraint(
+                source: TableRef(database: "shop", name: "orders"), target: TableRef(database: "shop", name: table), ordinal: 0,
+                pairs: columns.map { .init(column: $0, referencedColumn: "id") }, isEnforced: nil, isValidated: nil
+            ),
+            rows: 1_204, empty: 0, withoutParent: withoutParent, declaration: .declared,
+            evidence: Evidence(count: count, source: .query, readAt: noon, rowsRead: 1_204)
+        )
+    }
+
     private static func idle(_ use: IndexUse) -> Finding { finding(.indexIdle(use, hasExpression: false), at: .index("orders_note", of: orders)) }
 
     private static let engines: [SchemaSnapshot.Engine] = [.postgres, .mysql, .mariadb, .sqlserver, .sqlite]
@@ -57,6 +71,9 @@ struct FindingWordsTests {
             (.noPrimaryKey(uniqueKey: nil, isEveryColumnNullable: true), nil),
             (.noPrimaryKey(uniqueKey: ["code"], isEveryColumnNullable: false), nil),
             (.noPrimaryKey(uniqueKey: ["shop", "code"], isEveryColumnNullable: false), nil),
+            (.rowsWithoutParent([check(3)], isDeclared: true), place),
+            (.rowsWithoutParent([check(3, .sample), check(5, to: "clients")], isDeclared: false), column("customer_id")),
+            (.columnAlwaysEmpty(rows: 1_204), column("note")),
             (.likelyRelationship(target: customers, column: "id"), column("customer_id")),
             (
                 .keyTypeDiffers(type: "integer", key: customers, keyColumn: "id", keyType: "bigint", isDeclared: true),
@@ -85,10 +102,28 @@ struct FindingWordsTests {
         }
         for (detail, place) in others { findings.append(finding(detail, at: place)) }
         for use in used { findings.append(idle(use)) }
+        for change in [nil, .table, .target] as [RelationshipCheck.Change?] {
+            var guess = finding(.likelyRelationship(target: customers, column: "id"), at: column("customer_id"))
+            guess.counted = Finding.Counted(check: check(12), change: change)
+            findings.append(guess)
+        }
         return findings
     }()
 
     private static let checks = Finding.Group.allCases.flatMap(\.checks)
+
+    /// An index and a constraint have their name where a column has its own.
+    @Test func onlyAFindingAboutAColumnNamesOne() {
+        let detail = Finding.Detail.columnAlwaysEmpty(rows: 7)
+        let places: [(SchemaAnnotation.Place, String?)] = [
+            (Self.column("note"), "note"), (.init(object: Self.orders), nil), (.index("note", of: Self.orders), nil),
+            (.constraint(nil, columns: ["note"], of: Self.orders), nil),
+        ]
+        for (place, column) in places {
+            let finding = Self.finding(detail, at: place)
+            #expect(finding.column == column && finding.table == Self.orders, "\(place)")
+        }
+    }
 
     // MARK: Two languages
 
@@ -116,7 +151,7 @@ struct FindingWordsTests {
         let reasons: [Evidence.Reason] = [
             .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView, .viewHoldsNoRows, .noStatistics, .notGiven,
             .failed("timeout"), .missingRight("VIEW SERVER STATE"), .serverDoesNotCount("track_counts = off"), .engineHasNone, .unknown,
-            .overLimit(50),
+            .overLimit(50), .rowsNotChecked, .rowsCheckedInPart, .tableChanged,
         ] + Self.ofReadings
         for reason in reasons {
             for isPartial in [false, true] {
@@ -178,6 +213,27 @@ struct FindingWordsTests {
             + "The server did not answer in time, or another session had changed a table and not committed yet.")
     }
 
+    @Test func whatNobodyCountedIsNotSaidToBeRefused() {
+        func words(_ reason: Evidence.Reason) -> String {
+            FindingWords.notChecked(FindingGap(check: .rowsWithoutParent, reason: reason, tables: 12), in: .english)
+        }
+        #expect(words(.rowsNotChecked) == "Not checked for 12 tables. Nobody has checked the rows yet.")
+        #expect(words(.tableChanged) == "Not checked for 12 tables. Counted before the columns of a table changed.")
+        #expect(words(.rowsCheckedInPart) == "Checked in part for 12 tables. Not every row or column was checked.")
+        let one = FindingGap(check: .rowsWithoutParent, reason: .rowsCheckedInPart, tables: 1)
+        #expect(FindingWords.notChecked(one, in: .english) == "Checked in part for 1 table. Not every row or column was checked.")
+    }
+
+    /// Without the word for the past, the Vietnamese sentence asks to check a
+    /// part.
+    @Test func whatWasCheckedInPartIsNoRequest() {
+        let vietnamese = FindingWords.Speech(folder: "vi", locale: Locale(identifier: "vi_VN"))
+        let words = [1, 12].map { tables in
+            FindingWords.notChecked(FindingGap(check: .rowsWithoutParent, reason: .rowsCheckedInPart, tables: tables), spoken: vietnamese)
+        } + [vietnamese("Checked in part: \(2).")]
+        for text in words { #expect(text.hasPrefix("Đã kiểm tra một phần"), "\(text)") }
+    }
+
     /// An error of the server can hold the path of a file.
     @Test func whatTheServerSaidIsNotForAgents() {
         let reason = Evidence.Reason.failed("Can't find file: './d/gone.MYI'")
@@ -212,6 +268,62 @@ struct FindingWordsTests {
         #expect(FindingWords.question(.noPrimaryKey, in: .english) == "Which columns identify one row?")
         #expect(FindingWords.heading(.noPrimaryKey, count: 1_400, in: .english) == "1,400 tables have no primary key")
         #expect(FindingWords.heading(.noPrimaryKey, count: 1, in: .english) == "1 table has no primary key")
+    }
+
+    // MARK: What was counted
+
+    /// The number is of one day, so it stands with its day and not in the
+    /// title.
+    @Test func whatWasCountedStandsWithItsDay() throws {
+        let hanoi = try #require(TimeZone(identifier: "Asia/Ho_Chi_Minh"))
+        let whole = Self.check(3), part = Self.check(5, .sample, to: "clients")
+        let broken = Self.finding(.rowsWithoutParent([whole, part], isDeclared: false), at: Self.column("customer_id"))
+        #expect(FindingWords.title(broken, in: .english) == "orders.customer_id has values without a match in customers, clients")
+        let words = FindingWords.explanation(broken, in: .english, timeZone: hanoi)
+        for check in [whole, part] {
+            let counted = RelationshipWords.matches(check, FindingWords.Speech(.english)).joined(separator: " ")
+            #expect(words.contains(counted + " Counted on 1 Dec 2026."), "\(words)")
+        }
+
+        let pair = Self.finding(.rowsWithoutParent([Self.check(3, over: ["shop", "customer_id"])], isDeclared: true))
+        #expect(FindingWords.title(pair, in: .english) == "orders (shop, customer_id) has values without a match in customers")
+
+        let empty = Finding(
+            place: Self.column("note"), detail: .columnAlwaysEmpty(rows: 1_204),
+            evidence: Evidence(count: .exact, source: .query, readAt: Self.noon, rowsRead: 1_204)
+        )
+        #expect(FindingWords.title(empty, in: .english) == "No value was found in orders.note")
+        #expect(FindingWords.explanation(empty, in: .english, timeZone: hanoi)
+            == "Rows with a value in this column: 0 of 1,204. Counted on 1 Dec 2026.")
+    }
+
+    /// The screen has the numbers below, with their day and the way to read
+    /// the rows again.
+    @Test func whatStandsBesideAFindingIsNotSaidAgain() {
+        func check(_ missing: Int64?, at day: Date) -> RelationshipCheck {
+            RelationshipCheck(
+                key: Self.check(3).key, rows: missing == nil ? nil : 1_204, withoutParent: missing,
+                evidence: Evidence(count: .exact, source: .query, readAt: day, rowsRead: 1_204)
+            )
+        }
+        func words(_ finding: Finding, _ shown: RelationshipCheck?) -> String { FindingWords.explanation(finding, in: .english, beside: shown) }
+        let one = Self.finding(.rowsWithoutParent([Self.check(3)], isDeclared: true), at: Self.column("customer_id"))
+        let two = Self.finding(.rowsWithoutParent([Self.check(3), Self.check(5, .sample, to: "clients")], isDeclared: false), at: Self.column("customer_id"))
+        for shown in [Self.check(3), check(0, at: Self.noon + 60)] {
+            #expect(words(one, shown).isEmpty)
+            #expect(words(two, shown).contains("clients") && !words(two, shown).contains("customers"))
+        }
+        // One from before is of other rows, and without a number it says none.
+        for shown in [check(0, at: Self.noon - 60), check(nil, at: Self.noon + 60), nil] {
+            #expect(words(one, shown) == words(one, nil) && words(one, nil).contains("customers"))
+        }
+
+        var guess = Self.finding(.likelyRelationship(target: Self.customers, column: "id"), at: Self.column("customer_id"))
+        let name = words(guess, Self.check(3))
+        #expect(name.hasPrefix("The name of the column leads to ") && !name.contains("foreign key"))
+        #expect(words(guess, nil) == name + " No foreign key is declared, and no rows were read.")
+        guess.counted = Finding.Counted(check: Self.check(3))
+        #expect(words(guess, Self.check(3)) == name && words(guess, nil).contains("Counted on "))
     }
 
     // MARK: No more than is known
@@ -342,7 +454,7 @@ struct FindingWordsTests {
     @Test func aGapIsKeptWithItsReason() throws {
         let reasons: [Evidence.Reason] = [
             .missingRight("VIEW SERVER STATE"), .serverDoesNotCount("performance_schema = OFF"), .engineHasNone, .failed("timeout"), .notGiven,
-            .overLimit(50),
+            .overLimit(50), .rowsNotChecked, .rowsCheckedInPart, .tableChanged,
         ]
         let gaps = reasons.map { FindingGap(check: .indexIdle, reason: $0, tables: 12) } + [FindingGap(check: .keyNearLimit, reason: .engineHasNone)]
         let kept = try JSONDecoder().decode([FindingGap].self, from: JSONEncoder().encode(gaps))

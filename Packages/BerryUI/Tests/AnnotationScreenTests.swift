@@ -1,3 +1,4 @@
+import AppKit
 import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
@@ -98,11 +99,15 @@ final class NamedOrders {
 final class AnnotationAnswers {
     /// Nil leaves the name as it is.
     var author: String? = "An"
+    /// Nil stops the export.
     var withAuthors: Bool? = true
+    var withRowValues = false
+    var withNotShown = false
     var place: URL?
     var file: URL?
     private(set) var proposedAuthors: [String] = []
-    private(set) var people: [[String]] = []
+    private(set) var exports: [AnnotationExport] = []
+    var people: [[String]] { exports.map(\.people) }
     private(set) var told: [String] = []
     var onChoosingPlace: () -> Void = {}
     private let suite = "berry-tests-\(UUID().uuidString)"
@@ -110,10 +115,15 @@ final class AnnotationAnswers {
     func use(in workspace: WorkspaceViewModel) throws {
         var questions = AnnotationQuestions()
         questions.author = { proposed, _ in self.proposedAuthors.append(proposed); return self.author }
-        questions.withAuthors = { self.people.append($0); return self.withAuthors }
+        questions.export = { export in
+            self.exports.append(export)
+            return self.withAuthors.map {
+                AnnotationExport.Answer(withAuthors: $0, withRowValues: self.withRowValues, withNotShown: self.withNotShown)
+            }
+        }
         questions.choosePlace = { _ in self.onChoosingPlace(); return self.place }
         questions.chooseFile = { self.file }
-        questions.tell = { self.told.append($0) }
+        questions.tell = { self.told.append([$0, $1].joined(separator: ": ")) }
         questions.defaults = try #require(UserDefaults(suiteName: suite))
         workspace.annotationQuestions = questions
     }
@@ -1161,6 +1171,10 @@ struct AnnotationScreenTests {
         #expect(model.phase == .shown && model.rows.isEmpty && model.ofLaterKinds == 3)
         #expect(AnnotationScreenText.ofLaterKinds(3).contains("3"))
         #expect(try await all(window).count == 1 && archive.all().count == 2)
+
+        // An added screen shows them.
+        window.annotationScreens = SchemaAnnotation.Screens(kinds: ["sequence": [.description]])
+        #expect(try await unattached(in: window).ofLaterKinds == 0)
     }
 
     // MARK: Files
@@ -1200,6 +1214,138 @@ struct AnnotationScreenTests {
             }
             #expect(workspace.quickActionError == nil && answers.told.isEmpty)
         }
+    }
+
+    /// As another version of the app leaves it: a text in a field that is not
+    /// known here, which no page shows.
+    private func addNotShown(_ value: String, as field: String = "colour", to workspace: WorkspaceViewModel) async throws {
+        let place = SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "t", kind: "table"))
+        let edit = SchemaAnnotations.Edit(place: place, field: SchemaAnnotation.Field(rawValue: field), value: value, former: nil)
+        let conflicts = try await workspace.changeAnnotations { try $0.confirm([edit], by: nil, seen: [:], at: ObjectSamples.day) }
+        #expect(conflicts?.isEmpty == true)
+    }
+
+    @Test func whatIsNotShownGoesIntoAFileOnlyWhenAskedFor() async throws {
+        try await withShop { fixture, _, answers in
+            let workspace = fixture.workspace, place = fixture.folder.appendingPathComponent("names.json")
+            answers.place = place
+            await NamedOrders.type("People", at: Self.title, in: try await editor(in: workspace))
+            try await addNotShown("Blue", to: workspace)
+
+            await workspace.exportAnnotations()
+            #expect(answers.exports == [AnnotationExport(people: ["An"], notShown: 1)])
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: place)).annotations.map(\.value) == ["People"])
+            #expect(answers.told == [L("The names were exported") + ": " + AnnotationScreenText.notShown(1)])
+
+            answers.withNotShown = true
+            await workspace.exportAnnotations()
+            #expect(answers.exports.count == 2, "it is asked each time")
+            let contents = try AnnotationFile.contents(from: Data(contentsOf: place))
+            #expect(Set(contents.annotations.map(\.value)) == ["People", "Blue"] && answers.told.count == 1)
+            #expect(try await all(workspace).count == 2 && workspace.quickActionError == nil)
+        }
+    }
+
+    /// The added screens show both, and one of them holds values from rows.
+    @Test func whatAnAddedScreenShowsGoesAlongAndValuesFromRowsAreAskedFor() async throws {
+        try await withShop { fixture, _, answers in
+            let workspace = fixture.workspace, place = fixture.folder.appendingPathComponent("names.json")
+            answers.place = place
+            workspace.annotationScreens = SchemaAnnotation.Screens(
+                fields: [SchemaAnnotation.Field(rawValue: "colour")], fieldsWithRowValues: [SchemaAnnotation.Field(rawValue: "sample")]
+            )
+            try await addNotShown("Blue", to: workspace)
+            await workspace.exportAnnotations()
+            #expect(answers.exports.isEmpty && answers.told.isEmpty, "an entry with a screen is one like the others")
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: place)).annotations.map(\.value) == ["Blue"])
+
+            try await addNotShown("17", as: "sample", to: workspace)
+            try await addNotShown("Round", as: "shape", to: workspace)
+            await workspace.exportAnnotations()
+            #expect(answers.exports == [AnnotationExport(withRowValues: 1, notShown: 1)])
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: place)).annotations.map(\.value) == ["Blue"])
+            let leftOut = [AnnotationScreenText.withRowValues(1), AnnotationScreenText.notShown(1)].joined(separator: "\n\n")
+            #expect(answers.told == [L("The names were exported") + ": " + leftOut])
+
+            answers.withRowValues = true
+            await workspace.exportAnnotations()
+            let contents = try AnnotationFile.contents(from: Data(contentsOf: place))
+            #expect(Set(contents.annotations.map(\.value)) == ["Blue", "17"])
+            #expect(answers.told.last == L("The names were exported") + ": " + AnnotationScreenText.notShown(1))
+        }
+    }
+
+    /// Nobody gave a name, so without such an entry nothing would be asked.
+    @Test func aFileWithNothingToShowIsNotSaved() async throws {
+        try await withShop { fixture, _, answers in
+            let workspace = fixture.workspace, place = fixture.folder.appendingPathComponent("names.json")
+            answers.place = place
+            var panels = 0
+            answers.onChoosingPlace = { panels += 1 }
+            try await addNotShown("Blue", to: workspace)
+
+            await workspace.exportAnnotations()
+            #expect(answers.exports == [AnnotationExport(notShown: 1)])
+            #expect(panels == 0 && !FileManager.default.fileExists(atPath: place.path))
+            #expect(answers.told == [L("Nothing was exported") + ": " + AnnotationScreenText.notShown(1)])
+
+            answers.withAuthors = nil
+            await workspace.exportAnnotations()
+            #expect(panels == 0 && answers.told.count == 1, "a stopped export says nothing")
+        }
+    }
+
+    @Test func theBoxForWhatIsNotShownIsOffAndOnlyThereWhenNeeded() throws {
+        let english = try ExternalToolFixture.english()
+        let authors = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        let rowValues = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        let notShown = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        func alert(_ export: AnnotationExport) -> NSAlert {
+            AnnotationAlerts.exportAlert(export, authors: authors, rowValues: rowValues, notShown: notShown, bundle: english)
+        }
+        let rows = "can hold values from rows", goes = "deleted with the connection"
+
+        let plain = alert(AnnotationExport(people: ["An"], isBeforeDeletion: true))
+        #expect(plain.accessoryView === authors && authors.state == .on && notShown.state == .off)
+        #expect(!plain.informativeText.contains(rows) && !plain.informativeText.contains(goes))
+
+        // As the person left it the last time.
+        notShown.state = .on
+        let both = alert(AnnotationExport(people: ["An"], notShown: 3)), two: [NSView] = [authors, notShown]
+        let shownBoxes = (both.accessoryView as? NSStackView)?.arrangedSubviews ?? []
+        #expect(shownBoxes == two)
+        #expect(notShown.state == .off && notShown.title == "Include entries that this version cannot show: 3")
+        #expect(both.informativeText.contains(rows) && !both.informativeText.contains(goes))
+
+        let alone = alert(AnnotationExport(notShown: 3, isBeforeDeletion: true))
+        #expect(alone.accessoryView === notShown && notShown.state == .off && authors.state == .off)
+        #expect(alone.informativeText.contains(goes) && !alone.informativeText.contains("Confirmed by"))
+        #expect(!alone.informativeText.contains("Database:"))
+    }
+
+    /// They have a screen, so the question does not say that they have none.
+    @Test func theBoxForValuesFromRowsSaysWhatTheyAre() throws {
+        let english = try ExternalToolFixture.english()
+        let authors = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        let rowValues = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        let notShown = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        // As the person left it the last time.
+        rowValues.state = .on
+        let export = AnnotationExport(withRowValues: 2, isBeforeDeletion: true, database: "shop")
+        let alert = AnnotationAlerts.exportAlert(export, authors: authors, rowValues: rowValues, notShown: notShown, bundle: english)
+        #expect(alert.accessoryView === rowValues && rowValues.state == .off)
+        #expect(rowValues.title == "Include entries that hold values from rows: 2")
+        let text = alert.informativeText
+        #expect(text.hasPrefix("Database: shop\n") && text.contains("Some entries hold values from rows."))
+        #expect(text.contains("deleted with the connection") && !text.contains("this version cannot show"))
+    }
+
+    /// A window takes them over when it opens.
+    @Test func aWindowKnowsWhatTheAddedScreensShow() throws {
+        let former = WorkspaceScreens.annotations, field = SchemaAnnotation.Field(rawValue: "of_an_added_screen")
+        defer { WorkspaceScreens.annotations = former }
+        WorkspaceScreens.annotations.fields.insert(field)
+        #expect(try WorkspaceViewModel(storePath: ":memory:").annotationScreens.fields.contains(field))
     }
 
     /// As the buttons Done and Cancel do. No other sheet opens before.

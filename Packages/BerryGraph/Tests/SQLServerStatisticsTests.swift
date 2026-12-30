@@ -3,7 +3,6 @@ import BerryDriverSQLServer
 import BerryDriverTestKit
 import BerryStore
 import Foundation
-import Synchronization
 import Testing
 
 @testable import BerryGraph
@@ -653,9 +652,9 @@ struct SQLServerStatisticsServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func theNumbersAreThoseOfTheServer(server: TestServer) async throws {
         try await withScene(on: server) { scene in
-            let heard = Mutex<[String]>([])
-            let reading = await StatementText.$listener.withValue({ sql in heard.withLock { $0.append(sql) } }) { await harvest(scene.owner) }
-            let statements = heard.withLock { $0 }
+            let heard = Heard()
+            let reading = await StatementText.$listener.withValue({ heard.add($0) }) { await harvest(scene.owner) }
+            let statements = heard.texts
             #expect(statements.count == 7 && statements.allSatisfy { $0.hasPrefix("SELECT ") })
             #expect(reading.gaps.isEmpty, "\(reading.gaps)")
             #expect(reading.rows.map(\.name).sorted() == ["columnar", "down", "fast", "heap", "used"])

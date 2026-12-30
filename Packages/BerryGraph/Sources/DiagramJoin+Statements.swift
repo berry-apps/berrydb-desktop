@@ -3,6 +3,10 @@ import BerryDiagram
 import BerryDriverKit
 
 extension DiagramJoin {
+    /// The length in bytes from which `places` leaves a statement out: only a
+    /// script with its rows is that long.
+    static let tooManyBytes = 100_000
+
     /// Which of the statements have each join, as their places in the list, so
     /// that they can be named or, as for those of the history, counted. Each
     /// join is there alone, and those that one condition has together
@@ -11,7 +15,7 @@ extension DiagramJoin {
     /// script with its rows. Not for the main thread.
     public static func places(in statements: [String], among names: TableNames, driver: DriverID) -> [Set<DiagramJoin>: [Int]] {
         var places: [Set<DiagramJoin>: [Int]] = [:]
-        for (place, statement) in statements.enumerated() where statement.utf8.count < 100_000 && !Task.isCancelled {
+        for (place, statement) in statements.enumerated() where statement.utf8.count < tooManyBytes && !Task.isCancelled {
             func side(_ side: StatementJoins.Side) -> Side { Side(table: side.table, column: side.column) }
             func joins(_ pairs: [(StatementJoins.Side, StatementJoins.Side)]) -> Set<DiagramJoin> {
                 Set(pairs.map { DiagramJoin(side($0.0), side($0.1)) })

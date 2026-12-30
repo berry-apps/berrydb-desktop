@@ -92,8 +92,13 @@ package struct SQLiteRules: Sendable {
     /// not checked, see `TriggerWrites`.
     package func dependents(on table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let rules, rules.hasEveryCheck else { return nil }
+        // A trigger spells its table as its statement does, see `SQLiteTriggers`.
         let rows = try await query(
-            "SELECT type, name, sql, tbl_name FROM sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type DESC, name"
+            """
+            SELECT s.type, s.name, s.sql, coalesce(o.name, s.tbl_name)
+            FROM sqlite_schema s LEFT JOIN sqlite_schema o ON o.type IN ('table', 'view') AND o.name = s.tbl_name COLLATE NOCASE
+            WHERE s.type IN ('view', 'trigger') ORDER BY s.type DESC, s.name
+            """
         )
         let objects = rows.compactMap { row -> StoredObject? in
             guard let kind = row.text(0), let name = row.text(1) else { return nil }
@@ -138,10 +143,13 @@ package struct SQLiteRules: Sendable {
             let writesAll = writes.wholeRows.contains(table.lowercased())
             let isElsewhere = isTrigger && object.table.lowercased() != table.lowercased()
             let title = "\(object.kind) \(object.name)" + (isElsewhere ? " on \(object.table)" : "")
+            let routine = isTrigger ? RoutineID(kind: .trigger, name: object.name, table: TableRef(name: object.table)) : nil
             for column in columns {
                 let named = outcome(of: column, in: object.tokens, writes: writes, to: sources)
                 guard let result = writesAll ? ColumnDependent.Outcome.broken : named else { continue }
-                found.append(ColumnDependent(column: column, kind: .other, name: title, outcome: result, isCertain: false))
+                var dependent = ColumnDependent(column: column, kind: .other, name: title, outcome: result, isCertain: false)
+                dependent.routine = routine
+                found.append(dependent)
             }
         }
         return found
@@ -174,39 +182,56 @@ package struct SQLiteRules: Sendable {
     /// statement that fires the trigger fails with "no such column", and a
     /// trigger on `UPDATE OF` that column alone never fires again (observed
     /// with SQLite 3.54.0). RENAME COLUMN changes the names in the trigger.
-    struct TriggerWrites {
+    package struct TriggerWrites {
         /// The table of each written column, in lower case, by the place of
         /// the token that names the column.
         private(set) var columns: [Int: String] = [:]
         /// The tables that get rows without a list of columns.
         private(set) var wholeRows: Set<String> = []
+        /// The table of each INSERT, REPLACE, UPDATE and DELETE, as it is
+        /// written and in the order of the statement.
+        package private(set) var tables: [String] = []
 
-        init() {}
+        package init() {}
 
         /// `tokens` are those of the statement, without comments.
-        init(_ tokens: [CatalogToken], on table: String) {
+        package init(_ tokens: [CatalogToken], on table: String) {
             func isWord(_ place: Int, _ word: String) -> Bool { tokens.indices.contains(place) && tokens[place].isWord(word) }
-            func name(at place: Int) -> String { tokens.indices.contains(place) ? tokens[place].name.lowercased() : "" }
+            func name(at place: Int) -> String { tokens.indices.contains(place) ? tokens[place].name : "" }
             var inserted = ""
             var updated = ""
+            let of = tokens.firstIndex { $0.isWord("OF") } ?? tokens.count
+            let on = tokens[of...].firstIndex { $0.isWord("ON") } ?? tokens.count
+            // Both only grow, so that a text of many BEGIN or SET is not read
+            // again from each of them.
+            var firstUnread = of
+            var endOfColumns = 0
             for place in tokens.indices {
-                if isWord(place, "BEGIN"), let of = tokens[..<place].firstIndex(where: { $0.isWord("OF") }), isWord(of - 1, "UPDATE") {
-                    let end = tokens[of..<place].firstIndex { $0.isWord("ON") } ?? place
-                    for column in of..<end { columns[column] = table.lowercased() }
+                if isWord(place, "BEGIN"), isWord(of - 1, "UPDATE") {
+                    while firstUnread < min(on, place) {
+                        columns[firstUnread] = table.lowercased()
+                        firstUnread += 1
+                    }
+                } else if isWord(place, "DELETE"), isWord(place + 1, "FROM") {
+                    tables.append(name(at: place + 2))
+                } else if place < endOfColumns {
+                    continue
                 } else if isWord(place, "INTO") {
                     inserted = name(at: place + 1)
+                    tables.append(inserted)
                     let next = isWord(place + 2, "AS") ? place + 4 : place + 2
                     if tokens.indices.contains(next), tokens[next].text == "(" {
-                        _ = addList(from: next, in: tokens, of: inserted)
+                        endOfColumns = addList(from: next, in: tokens, of: inserted.lowercased())
                     } else {
-                        wholeRows.insert(inserted)
+                        wholeRows.insert(inserted.lowercased())
                     }
                 } else if isWord(place, "UPDATE") {
                     // `ON CONFLICT … DO UPDATE SET` has the table of the INSERT.
                     let next = isWord(place + 1, "OR") ? place + 3 : place + 1
                     updated = isWord(place - 1, "DO") ? inserted : name(at: next)
                 } else if isWord(place, "SET") {
-                    addAssignments(from: place + 1, in: tokens, of: updated)
+                    if !updated.isEmpty { tables.append(updated) }
+                    endOfColumns = addAssignments(from: place + 1, in: tokens, of: updated.lowercased())
                 }
             }
         }
@@ -221,8 +246,9 @@ package struct SQLiteRules: Sendable {
             return place + 1
         }
 
-        /// `a = 1, (b, c) = (2, 3)` up to the clause behind it.
-        private mutating func addAssignments(from start: Int, in tokens: [CatalogToken], of table: String) {
+        /// `a = 1, (b, c) = (2, 3)` up to the clause behind it, whose place it
+        /// gives.
+        private mutating func addAssignments(from start: Int, in tokens: [CatalogToken], of table: String) -> Int {
             var place = start
             while place < tokens.count {
                 if tokens[place].text == "(" {
@@ -238,11 +264,12 @@ package struct SQLiteRules: Sendable {
                     if token.text == ")" { depth -= 1 }
                     // `a IS DISTINCT FROM b` is a part of the value.
                     let isFrom = token.isWord("FROM") && !tokens[place - 1].isWord("DISTINCT")
-                    if depth == 0, token.text == ";" || token.isWord("WHERE") || isFrom { return }
+                    if depth == 0, token.text == ";" || token.isWord("WHERE") || isFrom { return place }
                     place += 1
                 }
                 place += 1
             }
+            return place
         }
     }
 

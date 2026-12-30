@@ -223,6 +223,7 @@ struct MovedPlaceTests {
             profileID: file.id, objects: listed, relations: [], now: day, scope: PassScope(selectedSchemas: nil, place: old)
         )
         try keep(7, for: old, of: file.id, in: store)
+        try store.updateSchemaGraphState(profileID: file.id) { ($0.routinesPlace, $0.routinesListedPlace) = (old, old) }
         // Each text has the place of its own database.
         for catalog in [nil, "archive"] {
             try store.changeSchemaAnnotations(profileID: file.id, catalog: catalog) { _ in
@@ -238,6 +239,8 @@ struct MovedPlaceTests {
         #expect(try store.statisticsFailure(profileID: file.id, place: new)?.gaps == "[7]")
         #expect(try store.latestDailyReview(profileID: file.id, place: new)?.summaryJSON == "[7]")
         #expect(try store.schemaChangeMarks(profileID: file.id).map(\.place) == [new])
+        let state = try store.schemaGraphState(profileID: file.id)
+        #expect(state?.routinesPlace == new && state?.routinesListedPlace == new)
         for catalog in [nil, "archive"] {
             let places = try store.schemaAnnotations(profileID: file.id, catalog: catalog).map(\.place)
             #expect(places == [at("/data/new.sqlite", database: catalog)])

@@ -18,6 +18,9 @@ public actor MetadataConnections {
     }
 
     private struct Opening {
+        let id: UUID
+        /// How often `mayOpenAgain(sessionID:)` had been called when it began.
+        let permission: Int
         let task: Task<Opened, any Error>
         /// Known once a caller got the connection.
         var connectionID: UUID?
@@ -34,10 +37,15 @@ public actor MetadataConnections {
     /// closes need remembering, and the list stays bounded.
     private var closed: [UUID] = []
     private static let closedMemory = 64
+    /// Sessions for which no connection could be opened, in a pool that then
+    /// waits for `mayOpenAgain(sessionID:)`.
+    private var refused: Set<UUID> = []
+    private var permissions: [UUID: Int] = [:]
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     private let purpose: SideConnectionPurpose
     private let ownSessions: OwnServerSessions
     private let isReadOnly: Bool
+    private let stopsAfterFailure: Bool
 
     public init(purpose: SideConnectionPurpose = .metadata) {
         self.init(purpose: purpose, driverType: DriverRegistry.driverType)
@@ -46,19 +54,25 @@ public actor MetadataConnections {
     /// `isReadOnly` opens each connection in read-only mode, whatever the mode
     /// of its session is. The engines without one are those that
     /// `DriverID.enforcesReadOnlyMode` leaves out.
-    package init(isReadOnly: Bool) {
-        self.init(isReadOnly: isReadOnly, driverType: DriverRegistry.driverType)
+    ///
+    /// `stopsAfterFailure` is for connections that open without a person who
+    /// asks for them. A server can lock an account after a few sign-ins that
+    /// it refused, so once a connection could not be opened, no other is tried
+    /// for that session until `mayOpenAgain(sessionID:)`.
+    package init(isReadOnly: Bool, stopsAfterFailure: Bool = false) {
+        self.init(isReadOnly: isReadOnly, stopsAfterFailure: stopsAfterFailure, driverType: DriverRegistry.driverType)
     }
 
     /// Takes the driver lookup so a test can supply a scripted driver without
     /// replacing a driver in the process-wide registry, and the registry of
     /// the app's own sessions so a test can read what was registered.
     init(
-        purpose: SideConnectionPurpose = .metadata, isReadOnly: Bool = false, ownSessions: OwnServerSessions = .shared,
-        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+        purpose: SideConnectionPurpose = .metadata, isReadOnly: Bool = false, stopsAfterFailure: Bool = false,
+        ownSessions: OwnServerSessions = .shared, driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) {
         self.purpose = purpose
         self.isReadOnly = isReadOnly
+        self.stopsAfterFailure = stopsAfterFailure
         self.ownSessions = ownSessions
         self.driverType = driverType
     }
@@ -70,19 +84,34 @@ public actor MetadataConnections {
     /// An opening that takes longer than `bound` is given up: the next call
     /// opens another connection, and this one is closed if it still comes.
     /// A tunnel or a pooler can accept a connection and never answer on it.
+    /// A pool that stops after a failure throws `NotOpenedAgain` from then on
+    /// and does not ask the server.
     public func connection(for session: Session, within bound: Duration? = nil) async throws -> any DriverConnection {
         guard !closed.contains(session.id) else { throw CancellationError() }
-        let task: Task<Opened, any Error>
+        guard !refused.contains(session.id) else { throw NotOpenedAgain() }
+        let used: Opening
         if let existing = opening[session.id] {
-            task = existing.task
+            used = existing
         } else {
-            task = Task { try await self.open(session) }
-            opening[session.id] = Opening(task: task)
+            let id = UUID(), permission = permissions[session.id, default: 0]
+            used = Opening(id: id, permission: permission, task: Task {
+                do {
+                    return try await self.open(session)
+                } catch {
+                    // Here and not where it is waited for: the caller can have
+                    // given up by now.
+                    self.noteFailure(sessionID: session.id, opening: id, permission: permission)
+                    throw error
+                }
+            })
+            opening[session.id] = used
         }
+        let task = used.task
         let opened: Opened
         do {
             if let bound {
                 guard let answer = try await boundedResult(within: bound, of: { try await task.value }) else {
+                    noteFailure(sessionID: session.id, opening: used.id, permission: used.permission)
                     if opening[session.id]?.task == task { abandon(sessionID: session.id) }
                     throw ServerActivityMonitor.noAnswer(within: bound)
                 }
@@ -97,6 +126,30 @@ public actor MetadataConnections {
         guard opening[session.id]?.task == task else { throw CancellationError() }
         opening[session.id]?.connectionID = opened.connection.id
         return opened.connection
+    }
+
+    package struct NotOpenedAgain: Error {}
+
+    /// A person asks, or the session has signed in anew: one more connection
+    /// may be tried.
+    package func mayOpenAgain(sessionID: UUID) {
+        guard !closed.contains(sessionID) else { return }
+        refused.remove(sessionID)
+        permissions[sessionID, default: 0] += 1
+    }
+
+    /// An opening that was given up can fail after another one was allowed,
+    /// as when an SSH tunnel is back. That one is still to be tried.
+    private func noteFailure(sessionID: UUID, opening id: UUID, permission: Int) {
+        guard opening[sessionID]?.id == id || permissions[sessionID, default: 0] == permission else { return }
+        noteFailure(sessionID: sessionID)
+    }
+
+    /// No connection could be opened for the session, or none with its sign-in
+    /// in another pool.
+    package func noteFailure(sessionID: UUID) {
+        guard stopsAfterFailure, !closed.contains(sessionID) else { return }
+        refused.insert(sessionID)
     }
 
     public func close(sessionID: UUID) async {
@@ -149,6 +202,8 @@ public actor MetadataConnections {
     var cachedSessionCount: Int { opening.count }
 
     private func remember(closed sessionID: UUID) {
+        refused.remove(sessionID)
+        permissions[sessionID] = nil
         closed.append(sessionID)
         if closed.count > Self.closedMemory { closed.removeFirst(closed.count - Self.closedMemory) }
     }
@@ -172,7 +227,7 @@ public actor MetadataConnections {
             sessionID: session.id, profileID: session.profileID, driver: driverType, ownSessions: ownSessions
         )
         let applied = await Self.applyTimeout(on: connection, driver: effective.driver, purpose: purpose)
-        await Self.boundLockWait(on: connection, driver: effective.driver)
+        await Self.boundLockWait(on: connection, driver: effective.driver, purpose: purpose)
         return Opened(connection: connection, timeoutApplied: applied)
     }
 
@@ -188,7 +243,7 @@ public actor MetadataConnections {
     /// those of a session's metadata connection are bounded.
     package static func boundReads(on connection: any DriverConnection, driver: DriverID) async {
         _ = await applyTimeout(on: connection, driver: driver, purpose: .metadata)
-        await boundLockWait(on: connection, driver: driver)
+        await boundLockWait(on: connection, driver: driver, purpose: .metadata)
     }
 
     /// Bounds the statements of a connection that can do so on its own,
@@ -227,22 +282,33 @@ public actor MetadataConnections {
         return false
     }
 
-    /// Makes a SQL Server connection give up on a lock after
-    /// `statementTimeout`. By default it waits without limit, and the locks
-    /// of another session's uncommitted DDL are on the catalog's own rows:
-    /// on SQL Server 2022 a harvest waited until that session ended its
-    /// transaction. The setting is in milliseconds and lasts for the
-    /// connection
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
+    /// Makes a connection give up on a lock, by a setting that lasts as long
+    /// as the connection.
+    ///
+    /// - SQL Server: after `statementTimeout`, in milliseconds. By default it
+    ///   waits without limit, and the locks of another session's uncommitted
+    ///   DDL are on the catalog's own rows: on SQL Server 2022 a harvest
+    ///   waited until that session ended its transaction
+    ///   (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
+    /// - MySQL and MariaDB, for metadata only: after 5 seconds, for metadata
+    ///   locks. The default is a year
+    ///   (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout).
+    ///   On MySQL 8.4.13 a SHOW CREATE of a trigger or a procedure waits
+    ///   behind a DROP DATABASE that waits itself, and no limit in time of a
+    ///   single statement covers a SHOW there.
     ///
     /// It bounds each wait for a lock and not how long a statement runs, so
     /// it does not count for `timeoutApplied(sessionID:)`. A server that
     /// refuses it keeps its connection, as one that refuses a timeout does.
-    private static func boundLockWait(on connection: any DriverConnection, driver: DriverID) async {
-        guard driver == .sqlserver else { return }
-        let milliseconds = statementTimeout.components.seconds * 1000
+    private static func boundLockWait(on connection: any DriverConnection, driver: DriverID, purpose: SideConnectionPurpose) async {
+        let setting: String? = switch driver {
+        case .sqlserver: "SET LOCK_TIMEOUT \(statementTimeout.components.seconds * 1000)"
+        case .mysql where purpose == .metadata: "SET SESSION lock_wait_timeout = 5"
+        default: nil
+        }
+        guard let setting else { return }
         do {
-            for try await _ in connection.execute("SET LOCK_TIMEOUT \(milliseconds)") {}
+            for try await _ in connection.execute(setting) {}
         } catch {
             // The reads then wait for a lock as they do without the setting.
         }
@@ -254,7 +320,7 @@ public actor MetadataConnections {
     /// MySQL server before 8.0.3, a MariaDB server before 10.1.2, or one
     /// whose version the driver cannot read. Statements on engines not listed
     /// may run without limit; on SQL Server only their waits for locks are
-    /// bounded, see `boundLockWait(on:driver:)`.
+    /// bounded, see `boundLockWait(on:driver:purpose:)`.
     ///
     /// - PostgreSQL, monitor connection only: `statement_timeout` ends any
     ///   statement that runs longer.

@@ -152,6 +152,9 @@ struct ActionErrorAlert: ViewModifier {
 /// besides saving it.
 struct ConnectionReviewNotice: View {
     @Binding var review: ConnectionReview
+    /// Whether to save the form as it is now deletes the stored texts of the
+    /// routines. It is said here because each tab can change the protection.
+    let deletesTexts: Bool
     @State private var problem: String?
 
     var body: some View {
@@ -169,6 +172,12 @@ struct ConnectionReviewNotice: View {
                     }
                 }
                 .controlSize(.small)
+                if review.strictestDeletesTexts {
+                    if review.keepStrictest != nil {
+                        AnnotationCaption(L("“Keep the Strictest Settings” also deletes the stored text of functions, procedures and triggers."))
+                    }
+                    if deletesTexts { AnnotationCaption(ConnectionReview.savingDeletesTexts) }
+                }
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .font(.callout)
@@ -188,6 +197,7 @@ struct ConnectionReviewNotice: View {
             try keep()
             problem = nil
             (review.notice, review.confirm, review.keepStrictest) = (nil, nil, nil)
+            review.strictestDeletesTexts = false
         } catch {
             problem = error.localizedDescription
         }

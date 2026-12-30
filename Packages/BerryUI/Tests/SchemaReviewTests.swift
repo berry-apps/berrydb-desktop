@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
 import Foundation
 import Testing
 
@@ -252,10 +253,23 @@ struct SchemaReviewTests {
         var reach = SchemaReach()
         expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
         reach.isSchemaRead = true
-        reach.queries = []
         expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
+        for queries in [nil, [], ["SELECT 1"]] as [[String]?] {
+            reach.queries = queries
+            expectTranslated { [SchemaReviewText.queries(in: reach, bundle: $0).text] }
+        }
         (reach.views, reach.tables, reach.queries, reach.unreadViews) = ([Self.orders], [Self.orders], ["SELECT 1"], 2)
         expectTranslated { bundle in SchemaReviewText.notes(of: reach, bundle: bundle).map(\.text) }
+        for routines in [nil, RoutineReach()] { expectTranslated { [SchemaReviewText.others(besides: routines, bundle: $0).text] } }
+        for driver in [DriverID.postgres, .sqlite] {
+            expectTranslated { bundle in SchemaReviewText.notes(of: RoutineReach(), on: driver, bundle: bundle).map(\.text) }
+        }
+        var known = Self.routines()
+        known.removed = known.matches
+        known.matches.append(.init(id: known.namedAbove[0], basis: .view, isReadInFull: true, isDisabled: true))
+        (known.readAt, known.uncheckedTables) = (ListedRoutines.readAt, [Self.orders])
+        expectTranslated { bundle in SchemaReviewText.notes(of: known, on: .postgres, bundle: bundle).map(\.text) }
+        reach.routines = known
         expectTranslated { [SchemaReviewText.summary(of: reach, bundle: $0), SchemaReviewText.more(3, $0)] }
 
         let server = SchemaServer(driver: .postgres, version: "23")
@@ -267,6 +281,212 @@ struct SchemaReviewTests {
                 }
             }
         }
+    }
+
+    // MARK: Functions, procedures and triggers
+
+    /// One that the server names, one that was found in its text and not read
+    /// in full, and some of which less is known.
+    private static func routines() -> RoutineReach {
+        var routines = RoutineReach()
+        routines.matches = [
+            .init(id: RoutineID(kind: .trigger, name: "log_order", database: "shop", table: orders), basis: .server, isReadInFull: true),
+            .init(id: RoutineID(kind: .procedure, name: "close_month", database: "shop"), basis: .text, isReadInFull: false),
+        ]
+        routines.namedAbove = [RoutineID(kind: .function, name: "labels()", database: "shop")]
+        routines.notReadInFull = ["export", "run_any", "sealed"].map { RoutineID(kind: .procedure, name: $0, database: "shop") }
+        (routines.withoutColumn, routines.searched) = (2, 40)
+        return routines
+    }
+
+    @Test func eachRoutineIsNamedWithItsMark() throws {
+        let english = try bundle("en"), notes = SchemaReviewText.notes(of: Self.routines(), on: .postgres, bundle: english)
+        #expect(notes.map(\.mark) == [.measured, .estimated, .measured, .notChecked, .notChecked])
+        #expect(notes[0].text.hasSuffix(": shop.log_order on shop.orders"))
+        #expect(notes[1].text.hasSuffix(": shop.close_month (not read in full)"))
+        #expect(notes[3].text.hasSuffix(": 2") && notes[4].text.hasSuffix(": 3"))
+        var uncertain = Self.routines()
+        uncertain.isNamedAboveCertain = false
+        #expect(SchemaReviewText.notes(of: uncertain, on: .postgres, bundle: english)[2].mark == .estimated)
+        var reach = SchemaReach()
+        reach.routines = Self.routines()
+        #expect(SchemaReviewText.summary(of: reach, bundle: english)
+            == "What this touches: Functions, procedures and triggers: 3, not known: 5")
+        #expect(SchemaReviewText.summary(of: reach, bundle: try bundle("vi")).hasSuffix("Hàm, thủ tục và trigger: 3, chưa rõ: 5"))
+        #expect(SchemaReviewText.others(besides: reach.routines, bundle: english).text
+            == "Other applications were not checked and may use it too.")
+    }
+
+    /// A zero alone would read as if nothing used it.
+    @Test func theHeadCountsWhatIsNotKnown() throws {
+        var reach = SchemaReach(), routines = RoutineReach()
+        routines.searched = 50
+        routines.notReadInFull = (0..<43).map { RoutineID(kind: .procedure, name: "p\($0)", database: "shop") }
+        reach.routines = routines
+        let english = try bundle("en")
+        #expect(SchemaReviewText.summary(of: reach, bundle: english)
+            == "What this touches: Functions, procedures and triggers: 0, not known: 43")
+        reach.routines = RoutineReach()
+        #expect(SchemaReviewText.summary(of: reach, bundle: english) == "What this touches: Functions, procedures and triggers: 0")
+    }
+
+    @Test func howARoutineUsesItIsSaidOfEachKind() throws {
+        let english = try bundle("en"), trigger = RoutineID(kind: .trigger, name: "log", database: "shop", table: Self.orders)
+        var routines = RoutineReach()
+        routines.removed = [.init(id: trigger, basis: .server, isReadInFull: true, isDisabled: true)]
+        routines.matches = [.init(id: RoutineID(kind: .procedure, name: "mail", database: "shop"), basis: .view, isReadInFull: true)]
+        let notes = SchemaReviewText.notes(of: routines, on: .postgres, bundle: english)
+        #expect(notes.map(\.mark) == [.measured, .estimated])
+        #expect(notes.map(\.text) == [
+            "Triggers that are removed with the table: shop.log on shop.orders (off)",
+            "Functions, procedures and triggers that use a view of it: shop.mail",
+        ])
+    }
+
+    /// They were made or changed since, for all that is known.
+    @Test func theLinesSayWhenTheyWereRead() throws {
+        let english = try bundle("en"), read = "Last read on \(RoutinesText.date(ListedRoutines.readAt))."
+        var routines = Self.routines()
+        routines.readAt = ListedRoutines.readAt
+        let notes = SchemaReviewText.notes(of: routines, on: .postgres, bundle: english)
+        #expect(notes[0].text.hasSuffix(": shop.log_order on shop.orders · " + read))
+        #expect(notes.filter { $0.text.contains(read) }.count == 1)
+        var none = RoutineReach()
+        (none.searched, none.readAt) = (12, ListedRoutines.readAt)
+        #expect(SchemaReviewText.notes(of: none, on: .postgres, bundle: english).first?.text.hasSuffix("that were read. " + read) == true)
+    }
+
+    /// What is known of the other tables stays.
+    @Test func aTableThatWasNotCheckedIsNamed() throws {
+        var routines = Self.routines(), reach = SchemaReach()
+        routines.uncheckedTables = [TableRef(database: "shop", name: "bills")]
+        let english = try bundle("en"), last = SchemaReviewText.notes(of: routines, on: .postgres, bundle: english).last
+        #expect(last == SchemaNote(
+            mark: .notChecked, text: "Tables whose functions, procedures and triggers were not checked: shop.bills"
+        ))
+        var none = RoutineReach()
+        none.uncheckedTables = routines.uncheckedTables
+        reach.routines = none
+        #expect(!SchemaReviewText.summary(of: reach, bundle: english).contains("procedures"))
+    }
+
+    /// The list can be empty because the account may not see them.
+    @Test func theHeadCountsNothingInAListWithAGap() throws {
+        var reach = SchemaReach(), routines = RoutineReach()
+        routines.listGaps = [.missingRight("TRIGGER")]
+        reach.routines = routines
+        let english = try bundle("en")
+        #expect(!SchemaReviewText.summary(of: reach, bundle: english).contains("triggers"))
+        // What was found is counted all the same.
+        reach.routines?.removed = [.init(id: RoutineID(kind: .trigger, name: "log", database: "shop"), basis: .server, isReadInFull: true)]
+        #expect(SchemaReviewText.summary(of: reach, bundle: english) == "What this touches: Functions, procedures and triggers: 1")
+    }
+
+    @Test func unreadRoutinesKeepTheOldSentence() throws {
+        let english = try bundle("en")
+        #expect(SchemaReviewText.others(besides: nil, bundle: english)
+            == SchemaNote(mark: .notChecked, text: "Functions, procedures, triggers and other applications were not checked. They may use it too."))
+        #expect(!SchemaReviewText.summary(of: SchemaReach(), bundle: english).contains("procedures"))
+    }
+
+    /// What was found stands with the number of those that were read.
+    @Test func anEmptyResultMakesNoClaim() throws {
+        var routines = RoutineReach()
+        routines.searched = 12
+        let notes = SchemaReviewText.notes(of: routines, on: .postgres, bundle: try bundle("en"))
+        #expect(notes.map(\.mark) == [.estimated])
+        #expect(notes[0].text.contains("among the 12 that were read"))
+        // Of an empty list nothing was read.
+        let empty = SchemaReviewText.notes(of: RoutineReach(), on: .postgres, bundle: try bundle("en"))
+        #expect(empty == [SchemaNote(mark: .measured, text: "No functions, procedures or triggers in the list of the server.")])
+        #expect(SchemaReviewText.notes(of: RoutineReach(), on: .sqlite, bundle: try bundle("en")).map(\.text) == ["No triggers."])
+    }
+
+    @Test func theReviewNamesWhatTheAccountMayNotSee() {
+        var routines = RoutineReach()
+        routines.listGaps = [.missingRight("SHOW_ROUTINE")]
+        let gaps = SchemaReviewText.notes(of: routines, on: .mysql).filter { $0.mark == .notChecked }
+        #expect(gaps.count == 1 && gaps.first?.text == RoutineWords.listReason(.missingRight("SHOW_ROUTINE")))
+        // SQL Server says of no single one that it is hidden.
+        #expect(SchemaReviewText.notes(of: RoutineReach(), on: .sqlserver).map(\.text).dropFirst()
+            == [L("SQL Server lists only what the account may see.")])
+    }
+
+    /// The warnings have the word of the server, and the lines below leave it
+    /// to them.
+    @Test func aRoutineIsNamedOnceInTheReview() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE orders (a INT)"]) { fixture in
+            let ids = ["told()", "read()"].map { RoutineID(kind: .function, name: $0, database: "shop") }
+            var dependent = ColumnDependent(column: "a", kind: .other, name: "function shop.told()", outcome: .refused)
+            dependent.routine = ids[0]
+            let statement = PlannedStatement(
+                sql: "x", risks: [.columnUsed(RemovedColumnUses(table: Self.orders, column: "a", dependents: [dependent]))],
+                changes: [.dropColumn(Self.orders, ColumnSpec(name: "a", type: "int"))]
+            )
+            let users = ids.map { id in
+                let use = RoutineUse(target: .object(Self.orders), action: .reads, basis: .text)
+                return RoutineReach.User(id: id, uses: RoutineUses(uses: [use], gaps: []), texts: ["SELECT a FROM orders"])
+            }
+            let routines = RoutineReach(
+                of: [statement], users: users, canBeMissing: [], searched: 2, listGaps: [], views: [], driver: .postgres
+            )
+            let details = SchemaReviewDetails(statements: [statement], driver: .postgres, dialect: SQLiteDialect(), sources: .init(
+                version: { nil }, facts: { _, _ in SchemaFacts() }, reach: { _ in SchemaReach() }, check: { _, _ in .noneFound }, open: { _ in },
+                routines: { _, _ in routines }
+            ))
+            let model = ReviewChangesSheetModel(statements: [statement], changesSchema: true, details: details, session: fixture.session) { _ in nil }
+            await details.load()
+            let found = try #require(details.reach?.routines)
+            let said = model.warnings + SchemaReviewText.notes(of: found, on: details.driver).map(\.text)
+            #expect(said.filter { $0.contains("told()") }.count == 1)
+            #expect(said.filter { $0.contains("read()") }.count == 1)
+        }
+    }
+
+    /// Neither the other notes nor Commit wait for the store.
+    @Test func theRoutinesHoldNothingUp() async throws {
+        let gate = HeldStatement()
+        defer { gate.release() }
+        let details = SchemaReviewDetails(statements: [Self.dropped], driver: .postgres, dialect: SQLiteDialect(), sources: .init(
+            version: { "16.4" }, facts: { _, _ in SchemaFacts() }, reach: { _ in SchemaReach() }, check: { _, _ in .noneFound }, open: { _ in },
+            routines: { _, _ in
+                await gate.hold("")
+                return RoutineReach()
+            }
+        ))
+        let loading = Task { await details.load() }
+        try await until { await details.facts != nil }
+        try await until { await !details.isLoading }
+        #expect(details.isReadingRoutines && details.reach != nil && details.reach?.routines == nil)
+        #expect(await details.endReading() == false)
+        gate.release()
+        await loading.value
+        #expect(details.reach?.routines != nil && !details.isReadingRoutines)
+    }
+
+    /// The option for tables in use shows other statements, and then these
+    /// again, before the store has answered for them.
+    @Test func whatWasCutShortIsReadAgain() async throws {
+        let gate = HeldStatement()
+        defer { gate.release() }
+        let details = SchemaReviewDetails(statements: [Self.dropped], driver: .postgres, dialect: SQLiteDialect(), sources: .init(
+            version: { "16.4" }, facts: { _, _ in SchemaFacts() }, reach: { _ in SchemaReach() }, check: { _, _ in .noneFound }, open: { _ in },
+            routines: { _, _ in
+                await gate.hold("")
+                return RoutineReach()
+            }
+        ))
+        let first = Task { await details.load() }
+        try await until { await details.facts != nil }
+        try await until { await !details.isLoading }
+        first.cancel()
+        let second = Task { await details.load() }
+        await first.value
+        #expect(details.reach?.routines == nil)
+        try await until { await details.isReadingRoutines }
+        gate.release()
+        await second.value
+        #expect(details.reach?.routines != nil && !details.isReadingRoutines)
     }
 
     /// The parts put together: the version, the counted rows, the stored

@@ -18,6 +18,8 @@ struct SQLStatementClassifier {
     private(set) var steps = 0
     /// The statement behind a `SET STATEMENT … FOR` is being read.
     private var isBehindSetStatement = false
+    /// What an operation shows is a piece of it.
+    private lazy var masked = SQLSecretRedactor.MaskedText(source, driver: driver)
 
     init(source: String, driver: DriverID?) {
         self.source = source
@@ -65,7 +67,7 @@ struct SQLStatementClassifier {
             isAmbiguous = Self.isAmbiguous(reading, driver: driver, steps: &steps)
         }
         guard isAmbiguous || readings.count > 1 else { return operations }
-        let shown = SQLSecretRedactor.redact(source, driver: driver)
+        let shown = masked.whole
         if shown != source {
             // Each statement was masked where one reading saw literals,
             // which need not be where the server sees them.
@@ -83,6 +85,12 @@ struct SQLStatementClassifier {
             }
         }
         return operations
+    }
+
+    /// From the first of `tokens` to the last, the passwords masked.
+    private mutating func text(of tokens: [Token]) -> String {
+        guard let first = tokens.first, let last = tokens.last else { return "" }
+        return masked.text(first.range.lowerBound..<last.range.upperBound)
     }
 
     // MARK: Statements
@@ -133,7 +141,7 @@ struct SQLStatementClassifier {
     /// statement unwrapped from `EXPLAIN ANALYZE` is shown whole.
     mutating func classifyStatement(_ tokens: [Token], display: String? = nil) -> [ClassifiedOperation] {
         guard !tokens.isEmpty else { return [] }
-        let shown = display ?? SQLSecretRedactor.redact(source, tokens: tokens)
+        let shown = display ?? text(of: tokens)
         func operation(_ effect: WriteEffect, _ typedName: String? = nil) -> ClassifiedOperation {
             ClassifiedOperation(effect: effect, display: shown, typedName: typedName)
         }
@@ -543,21 +551,16 @@ struct SQLStatementClassifier {
     /// EXECUTE stays unreadable, which the block's own `.procedural`
     /// already covers.
     private mutating func doBody(_ tokens: [Token], leadIndex: Int) -> [ClassifiedOperation] {
-        var bodyText: String?
+        var block: SQLSecretRedactor.MaskedText?
         for token in tokens[(leadIndex + 1)...] {
             steps += 1
-            if case .dollarBody = token.kind {
-                bodyText = SQLToken(kind: token.kind, range: token.range, depth: token.depth).dollarBodyText(in: source)
-                break
-            }
-            if token.kind == .string {
-                bodyText = Self.unquoted(token.text(in: source))
-                break
-            }
+            block = masked.body(of: token)
+            if block != nil { break }
         }
-        guard let bodyText else { return [] }
-        var body = SQLStatementClassifier(source: bodyText, driver: .postgres)
-        let lexed = SQLLexer.lex(bodyText, driver: .postgres)
+        guard let block else { return [] }
+        var body = SQLStatementClassifier(source: block.source, driver: .postgres)
+        body.masked = block
+        let lexed = SQLLexer.lex(block.source, driver: .postgres)
         var operations: [ClassifiedOperation] = []
         for statement in lexed.statements {
             for piece in body.pieces(of: statement) {
@@ -568,8 +571,9 @@ struct SQLStatementClassifier {
                 if let start {
                     operations += body.classifyStatement(Array(piece[start...]))
                 } else {
+                    let shown = body.text(of: piece)
                     operations += body.extras(piece, from: 0, readLike: false) { effect, name in
-                        ClassifiedOperation(effect: effect, display: SQLSecretRedactor.redact(bodyText, tokens: piece), typedName: name)
+                        ClassifiedOperation(effect: effect, display: shown, typedName: name)
                     }
                 }
             }

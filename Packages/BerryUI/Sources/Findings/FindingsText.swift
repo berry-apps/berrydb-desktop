@@ -133,6 +133,23 @@ enum FindingsText {
         return count + " " + time
     }
 
+    // MARK: Rows to check
+
+    /// Nil when each was counted once.
+    static func neverCounted(_ rows: RowsToCheck) -> String? {
+        rows.neverCounted == 0 ? nil : L("Relationships never checked against the rows: \(rows.neverCounted)")
+    }
+
+    /// By the estimate of the server. Nil where that is not known.
+    static func size(of item: RowsToCheck.Item) -> String? { item.tableRows.map { L("about \(ReadingText.rows($0))") } }
+
+    /// Why they are listed, and that listing them reads nothing.
+    static var aboutRowsToCheck: String {
+        L("The database does not say whether every value has a match. Rows are read only after a click.")
+    }
+
+    // MARK: Nothing found
+
     /// Where the list is empty, though nobody searched.
     static func nothing(_ filter: FindingsModel.Filter, in report: FindingsReport) -> String {
         switch filter {

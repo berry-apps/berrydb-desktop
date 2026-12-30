@@ -110,6 +110,26 @@ struct KeptRelationshipsTests {
         #expect(second.rows == 200 && second.withoutParent == 7 && second.empty == 50)
     }
 
+    /// A count is of the tables as they are until one of them changes. Without
+    /// a mark of both it is not known.
+    @Test func aCountIsCurrentUntilATableChanges() throws {
+        typealias Marks = RelationshipCheck.Marks
+        func isCurrent(_ now: Marks?, _ then: Marks?) -> Bool? {
+            let subject = Self.subject(), check = RelationshipCheck(key: subject.key, rows: 1, evidence: Evidence(count: .exact), marks: then)
+            return KeptRelationship(subject: subject, checks: [check], marks: now).isCurrent(check)
+        }
+        let now = Marks(own: "a", target: "b")
+        #expect(isCurrent(now, now) == true)
+        #expect(isCurrent(now, Marks(own: "c", target: "b")) == false && isCurrent(now, Marks(own: "a", target: "c")) == false)
+        // What changed counts, also where nothing is known of the other table.
+        #expect(isCurrent(now, Marks(own: "c", target: nil)) == false)
+        for (one, other) in [(nil, now), (now, nil), (now, Marks(own: "a", target: nil)), (Marks(own: nil, target: "b"), now)] as [(Marks?, Marks?)] {
+            #expect(isCurrent(one, other) == nil)
+        }
+        let half = Marks(own: "a", target: nil)
+        #expect(isCurrent(half, half) == nil)
+    }
+
     @Test func aPartTakesThePlaceOfTheWholeOnlyWhenItDisprovesIt() throws {
         func shown(whole: Int64, at minute: Double = 1, part: Int64, _ count: Evidence.Count) throws -> RelationshipCheck? {
             let measurements = self.measurements(try makeStore())

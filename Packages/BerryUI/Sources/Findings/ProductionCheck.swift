@@ -6,6 +6,7 @@ import Observation
 /// The one reading of a production database that a person asks for, and what
 /// the checks found in it. It is held in memory alone, until the connection
 /// closes: the window keeps it, so another tab can be in front meanwhile.
+/// `ProductionRoutines` reads by one of these too, and holds its own result.
 @MainActor
 @Observable
 final class ProductionCheck {
@@ -27,6 +28,8 @@ final class ProductionCheck {
 
     @ObservationIgnored private let read: @MainActor () async throws -> Void
     @ObservationIgnored private var kept: (sessionID: UUID, checked: CheckedSchema)?
+    /// The `measurementsRevision` whose counts of rows it has.
+    @ObservationIgnored private(set) var counts = 0
     /// The reading that `start` began.
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     /// Only the last reading counts, and none once it was stopped.
@@ -87,27 +90,46 @@ final class ProductionCheck {
 
     /// A step can arrive after a later one.
     func note(_ step: SchemaSnapshotReader.Progress, of number: Int) {
-        guard number == turn, step.done >= progress?.done ?? 0 else { return }
+        guard isLast(number), step.done >= progress?.done ?? 0 else { return }
         progress = step
     }
 
     /// False when it was stopped meanwhile.
-    func keep(_ checked: CheckedSchema, of sessionID: UUID, number: Int) -> Bool {
-        guard number == turn else { return false }
+    func keep(_ checked: CheckedSchema, of sessionID: UUID, number: Int, counts: Int) -> Bool {
+        guard finish(number) else { return false }
         kept = (sessionID, checked)
+        self.counts = counts
+        return true
+    }
+
+    /// Whether this is the reading that counts.
+    func isLast(_ number: Int) -> Bool { number == turn }
+
+    /// Ends a reading that gave something. False when it was stopped meanwhile.
+    func finish(_ number: Int) -> Bool {
+        guard isLast(number) else { return false }
         (isReading, progress, hasResult) = (false, nil, true)
         revision += 1
         return true
     }
 
-    func end(_ number: Int, with error: any Error) {
-        guard number == turn else { return }
+    /// - Parameter words: what the screen says about an error of the server.
+    func end(_ number: Int, with error: any Error, words: (any Error) -> String = { QueryFailure($0).message }) {
+        guard isLast(number) else { return }
         (isReading, progress) = (false, nil)
         if let tooMany = error as? SchemaSnapshotReader.TooMany {
             (offered, isChoosing) = (tooMany.schemas, true)
         } else if !(error is CancellationError) {
-            failure = QueryFailure(error).message
+            failure = words(error)
         }
+    }
+
+    /// Takes the reading of `revision` with what was counted in the rows since.
+    /// Another reading can have ended meanwhile, which has that itself.
+    func recount(_ checked: CheckedSchema, of revision: Int, counts: Int) {
+        guard revision == self.revision, kept != nil else { return }
+        kept?.checked = checked
+        self.counts = counts
     }
 
     /// Nil before a reading of this connection.

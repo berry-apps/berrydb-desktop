@@ -41,12 +41,15 @@ public struct StoredSchemaStatus: Equatable, Sendable {
     /// When constraints, key rules and view queries were read for the first
     /// time.
     let rulesFrom: Date?
+    /// Since when changes of functions, procedures and triggers are known.
+    let routinesFrom: Date?
 
     init(connection: Connection, state: GraphReader.State?, isReading: Bool = false) {
         checkedAt = state?.checkedAt
         objectCount = state?.objectCount ?? 0
         revision = state?.revision
         rulesFrom = state?.rulesFrom
+        routinesFrom = state?.routinesFrom
         situation = switch connection {
         case .notOpen: .notConnected
         case .notCovered: .notCovered

@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 /// What can be done from an object tab. A table is one at the other end of a
@@ -14,20 +15,37 @@ enum ObjectAction {
     case openDefinitionInQueryTab
     /// Those about the object.
     case showFindings
+    case showRoutine(RoutineID)
+    /// The screen of all functions, procedures and triggers, for the object
+    /// when that is a table or view.
+    case showRoutines
+    /// Reads them into the store.
+    case readRoutines
+    /// Which schemas are read at all.
+    case chooseSchemas
+    /// The schema history of a routine. Nil for the one of the page.
+    case showHistory(RoutineID?)
 }
 
 extension WorkspaceViewModel {
     /// Opens the tab of an object at a section, or shows the one that is
     /// open. Both read what the server says now.
-    func showObject(_ object: SchemaObject, at section: ObjectTabState.Section) {
+    /// - Parameter column: comes into sight in the overview and is marked there.
+    /// - Parameter routine: which of several triggers of its name is meant,
+    ///   where that is known.
+    func showObject(_ object: SchemaObject, at section: ObjectTabState.Section, column: String? = nil, routine: RoutineID? = nil) {
         guard session != nil, catalog != nil else { return }
         let id = WorkspaceTab.objectID(of: object)
         if case .object(let shown)? = tab(for: id) {
+            shown.seek(column: column)
+            shown.choose(routine)
             shown.show(section)
             activeTabID = id
             return
         }
         guard let state = newObjectState(of: object, at: section) else { return }
+        state.seek(column: column)
+        state.choose(routine)
         let opened = WorkspaceTab.object(state)
         openTab(opened)
         logWorkspaceAction("tab_opened", description: "Opened tab \"\(opened.title)\"")
@@ -51,10 +69,13 @@ extension WorkspaceViewModel {
     func objectReader() -> ObjectReader? {
         guard let session, let catalog else { return nil }
         var reader = ObjectReader(
-            session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
+            session: session, catalog: catalog, connections: objectConnections, names: { [weak self] in self?.objects ?? [] },
+            isTransactionOpen: isTransactionOpen
         )
         reader.history = { [weak self] in await self?.history(of: $0) }
         reader.counted = { [weak self] in await self?.countedRows(of: $0) }
+        reader.routinesUsing = { [weak self] in await self?.listedRoutines(using: $0) }
+        reader.recorded = { [weak self] in await self?.recordedRoutine($0) }
         return reader
     }
 
@@ -112,9 +133,9 @@ extension WorkspaceViewModel {
         return { [weak self] in self?.showObject(target, at: .definition) }
     }
 
-    /// Opens its overview, which only tables and views have.
+    /// Opens its overview.
     var quickInfo: (() -> Void)? {
-        guard let target = objectTarget, target.kind.isRelational else { return nil }
+        guard let target = objectTarget else { return nil }
         return { [weak self] in self?.showObject(target, at: .overview) }
     }
 
@@ -143,6 +164,29 @@ extension WorkspaceViewModel {
             newEditorTab(text: text, title: object.name)
         case .showFindings:
             showFindings(about: object)
+        case .showRoutine, .showRoutines, .readRoutines, .chooseSchemas:
+            performOnRoutines(action, beside: object)
+        case .showHistory(let routine?):
+            showHistory(of: routine)
+        case .showHistory(nil):
+            Task { await showRoutineHistory(of: object) }
+        }
+    }
+
+    /// What a list of functions, procedures and triggers asks for, on the page
+    /// of `object` or beside it on another screen.
+    func performOnRoutines(_ action: ObjectAction, beside object: SchemaObject) {
+        switch action {
+        case .showRoutine(let routine):
+            openRoutine(routine, beside: object)
+        case .showRoutines:
+            showRoutines(at: object.kind.isRelational ? object.ref : nil)
+        case .readRoutines:
+            // They are read after the tables, so not without these.
+            if schemaStatus.hasCopy { readRoutines(.asked) } else { Task { await harvestGraphNow() } }
+        case .chooseSchemas:
+            schemaPanel.perform(.chooseSchemas)
+        default: break
         }
     }
 

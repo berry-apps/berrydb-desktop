@@ -28,7 +28,7 @@ package func boundedAnswer<Value: Sendable>(
 
 /// Not `Task.sleep(for:)`, which can crash a release build of more than one
 /// module (https://github.com/swiftlang/swift/issues/86204).
-func sleep(for duration: Duration) async throws {
+package func sleep(for duration: Duration) async throws {
     let (seconds, attoseconds) = duration.components
     try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds) / 1_000_000_000)
 }

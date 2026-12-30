@@ -316,12 +316,26 @@ struct PostgresCatalogReader: Sendable {
 
     /// CREATE EXTENSION makes the members of an extension
     /// (https://www.postgresql.org/docs/current/extend-extensions.html).
-    private func notOfExtension(_ catalog: String, _ oid: String) -> String {
-        relations != nil ? "true" : """
+    static func notOfExtension(_ catalog: String, _ oid: String) -> String {
+        """
         NOT EXISTS (SELECT 1 FROM pg_depend member
                     WHERE member.classid = '\(catalog)'::regclass AND member.objid = \(oid) AND member.deptype = 'e')
         """
     }
+
+    private func notOfExtension(_ catalog: String, _ oid: String) -> String {
+        relations != nil ? "true" : Self.notOfExtension(catalog, oid)
+    }
+
+    /// The constructors of a range type are part of the type and made with it
+    /// (https://www.postgresql.org/docs/current/rangetypes.html#RANGETYPES-CONSTRUCT).
+    static let notOfType =
+        "NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'i')"
+
+    /// Leaves out the copies of a trigger on partitions, which come with the
+    /// trigger of the partitioned table. Before PostgreSQL 13 those count as
+    /// internal.
+    static func andNotCopied(_ version: Int64) -> String { version >= 130_000 ? "AND t.tgparentid = 0" : "" }
 
     func only(_ column: String) -> String {
         relations.map { "\(column) IN (\($0.map(String.init).joined(separator: ", ")))" } ?? "true"
@@ -536,9 +550,7 @@ struct PostgresCatalogReader: Sendable {
         }
     }
 
-    /// The signature is the one of `objects(in:)`. The constructors of a
-    /// range type are part of the type and made with it
-    /// (https://www.postgresql.org/docs/current/rangetypes.html#RANGETYPES-CONSTRUCT).
+    /// The signature is the one of `objects(in:)`.
     private func routines() async throws -> [PostgresCatalog.Routine] {
         try await connection.queryAll(
             """
@@ -546,7 +558,7 @@ struct PostgresCatalogReader: Sendable {
                    CASE WHEN p.prokind <> 'a' THEN pg_get_functiondef(p.oid) END
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE \(isOurs()) AND \(notOfExtension("pg_proc", "p.oid"))
-              AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'i')
+              AND \(Self.notOfType)
             ORDER BY n.nspname, p.proname, p.oid
             """
         ).compactMap { row in
@@ -577,8 +589,6 @@ struct PostgresCatalogReader: Sendable {
         }
     }
 
-    /// Without the copies on partitions, which come with the trigger of the
-    /// partitioned table. Before PostgreSQL 13 those count as internal.
     private func triggers() async throws -> [PostgresCatalog.Trigger] {
         try await connection.queryAll(
             """
@@ -586,7 +596,7 @@ struct PostgresCatalogReader: Sendable {
                    t.tgfoid::bigint, c.relkind = 'f'
             FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE NOT t.tgisinternal AND \(isOurs()) AND \(notOfExtension("pg_trigger", "t.oid"))
-              \(version >= 130_000 ? "AND t.tgparentid = 0" : "")
+              \(Self.andNotCopied(version))
             ORDER BY n.nspname, c.relname, t.tgname
             """
         ).compactMap { row in

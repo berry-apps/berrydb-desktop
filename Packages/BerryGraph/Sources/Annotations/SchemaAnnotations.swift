@@ -108,14 +108,18 @@ public struct SchemaAnnotations: Sendable {
     }
 
     /// What the other databases of the connection have. Of the places of a
-    /// kind that a later version added there is only the number of entries.
+    /// kind that a later version added there is only the number of entries,
+    /// without those that `screens` show.
     /// Nothing where the names carry the database: `all` has them then.
-    package func ofOtherDatabases() throws -> [(catalog: String, annotations: [SchemaAnnotation], ofLaterKinds: Int)] {
+    package func ofOtherDatabases(
+        shownBy screens: SchemaAnnotation.Screens = SchemaAnnotation.Screens()
+    ) throws -> [(catalog: String, annotations: [SchemaAnnotation], ofLaterKinds: Int)] {
         guard let own = try storedCatalog() else { return [] }
         return try store.annotatedCatalogs(profileID: profileID).compactMap(\.catalog).filter { $0 != own }.map { catalog in
             let all = try entries(store.schemaAnnotations(profileID: profileID, catalog: catalog), of: catalog)
             let known = all.filter(\.place.isOfKnownKind)
-            return (catalog: catalog, annotations: known, ofLaterKinds: all.count - known.count)
+            let later = all.filter { !$0.place.isOfKnownKind && !$0.isShown(by: screens) }
+            return (catalog: catalog, annotations: known, ofLaterKinds: later.count)
         }
     }
 

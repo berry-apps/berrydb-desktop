@@ -951,6 +951,54 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// Of the two databases, one has nothing that this version shows.
+    @Test func whatIsNotShownIsAskedForBeforeAConnectionGoes() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, store = try #require(workspace.store), answers = AnnotationAnswers()
+            defer { answers.forget() }
+            try answers.use(in: workspace)
+            let shop = try await fixture.profile("shop")
+            let place = SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "t", kind: "table"))
+            func add(_ value: String, _ field: SchemaAnnotation.Field, in catalog: String?) throws {
+                let edit = SchemaAnnotations.Edit(place: place, field: field, value: value, former: nil)
+                let names = SchemaAnnotations(store: store, profileID: shop.id, catalog: catalog, engine: .sqlite)
+                #expect(try names.confirm([edit], by: nil, seen: [:], at: Date()).isEmpty)
+            }
+            let later = SchemaAnnotation.Field(rawValue: "colour")
+            try add("People", .displayName, in: "one")
+            try add("Blue", later, in: "one")
+            try add("Green", later, in: "two")
+            let file = fixture.folder.appendingPathComponent("names.json")
+            answers.place = file
+            var panels = 0
+            answers.onChoosingPlace = { panels += 1 }
+
+            #expect(await workspace.exportAllAnnotations(of: shop))
+            // Each question and each result says which database it is about.
+            let asked = ["one", "two"].map { AnnotationExport(notShown: 1, isBeforeDeletion: true, database: $0) }
+            #expect(answers.exports == asked && panels == 1)
+            let left = "\n\n" + AnnotationScreenText.notShown(1)
+            #expect(answers.told == [
+                L("The names were exported") + ": " + AnnotationScreenText.database("one") + left,
+                L("Nothing was exported") + ": " + AnnotationScreenText.database("two") + left,
+            ])
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: file)).annotations.map(\.value) == ["People"])
+
+            answers.withNotShown = true
+            #expect(await workspace.exportAllAnnotations(of: shop))
+            #expect(panels == 3 && answers.told.count == 2)
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: file)).annotations.map(\.value) == ["Green"])
+
+            // With one database there is nothing to tell apart.
+            let blog = try await fixture.profile("blog")
+            let names = SchemaAnnotations(store: store, profileID: blog.id, catalog: "one", engine: .sqlite)
+            let edit = SchemaAnnotations.Edit(place: place, field: later, value: "Red", former: nil)
+            #expect(try names.confirm([edit], by: nil, seen: [:], at: Date()).isEmpty)
+            #expect(await workspace.exportAllAnnotations(of: blog))
+            #expect(answers.exports.last == AnnotationExport(notShown: 1, isBeforeDeletion: true))
+        }
+    }
+
     @Test func theSettingsKeptUnderAConnectionGo() throws {
         let name = "berry-tests-\(UUID().uuidString)", shop = UUID(), blog = UUID()
         let defaults = try #require(UserDefaults(suiteName: name))

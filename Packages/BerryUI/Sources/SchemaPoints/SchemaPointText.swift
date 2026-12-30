@@ -11,10 +11,11 @@ enum SchemaPointText {
     static func dateAndSize(_ point: SchemaPoint) -> String { "\(SchemaCompareText.text(point.takenAt)) · \(size(point.storedBytes))" }
 
     static func version(_ version: SchemaPointsModel.Version) -> String {
-        switch version {
+        let kept = switch version {
         case .present: L("The schema is read again first, and kept as it is now.")
         case let .change(date): L("The schema is kept as the check on \(SchemaCompareText.text(date)) found it.")
         }
+        return kept + " " + L("Functions, procedures and triggers are not kept with it.")
     }
 
     // MARK: What a point covers

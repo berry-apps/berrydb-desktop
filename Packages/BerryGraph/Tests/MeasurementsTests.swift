@@ -266,4 +266,25 @@ struct MeasurementsTests {
             #expect(Measurements.mark(of: other) != mark)
         }
     }
+
+    /// PostgreSQL names the schema of a type unless the search path of the
+    /// session finds it, so one table reads in two ways.
+    @Test(arguments: [
+        ("mood", "public.mood"), ("mood[]", "public.mood[]"), (#""Mood""#, #""My types"."Mood""#),
+        ("numeric(10,2)", "pg_catalog.numeric(10,2)"),
+    ])
+    func theSchemaOfATypeIsNoChange(short: String, whole: String) {
+        func mark(_ type: String) -> String? { Measurements.mark(of: Compared.table("orders", [Compared.column("state", type)])) }
+        #expect(mark(short) != nil && mark(short) == mark(whole))
+        #expect(mark(short) != mark("integer"))
+    }
+
+    /// A point elsewhere in a type belongs to it.
+    @Test func onlyASchemaIsLeftOutOfAType() {
+        for type in ["enum('a.b','c')", "decimal(10.5)", "double precision", "geometry(Point,4326)", "", "."] {
+            #expect(SearchPath.withoutSchemas(type) == type)
+        }
+        #expect(SearchPath.withoutSchemas("shop.public.mood") == "mood")
+        #expect(SearchPath.withoutSchemas("setof  app.status []") == "setof  status []")
+    }
 }

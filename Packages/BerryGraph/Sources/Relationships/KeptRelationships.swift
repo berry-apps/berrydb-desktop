@@ -11,6 +11,24 @@ public struct KeptRelationship: Sendable, Equatable {
     public let checks: [RelationshipCheck]
     /// What the two tables are like now.
     public let marks: RelationshipCheck.Marks?
+
+    /// Whether `check` counted the rows of the two tables as they are now, by
+    /// the names and types of their columns and their primary keys. False after
+    /// one of them has changed, and nil where nobody can tell.
+    public func isCurrent(_ check: RelationshipCheck) -> Bool? {
+        guard let marks, let then = check.marks else { return nil }
+        guard marks.change(since: then) == nil else { return false }
+        return [marks.own, marks.target, then.own, then.target].contains(nil) ? nil : true
+    }
+
+    /// Those of the tables as they are now.
+    var current: [RelationshipCheck] { checks.filter { isCurrent($0) == true } }
+
+    /// One of `current`, and an earlier one only where there is none.
+    var shown: RelationshipCheck? {
+        let current = current
+        return RelationshipCheck.shown(of: current.isEmpty ? checks : current)
+    }
 }
 
 extension Measurements {
@@ -20,12 +38,18 @@ extension Measurements {
     /// - Parameter schema: asked for only when there are such numbers, since it
     ///   can take long to read.
     public func relationships(in schema: @autoclosure () throws -> SchemaSnapshot) throws -> [KeptRelationship] {
-        let kept = try keptOfRelationships()
+        try Self.relationships(of: keptOfRelationships(), in: AnnotatedSchema(schema()))
+    }
+
+    /// The same of numbers that were read before, as from `all()`.
+    static func relationships(
+        of kept: [TableRef: [Kept]], in schema: @autoclosure () throws -> AnnotatedSchema
+    ) rethrows -> [KeptRelationship] {
         let asked = kept.flatMap { table, numbers in Set(numbers.compactMap(\.number.measure.parentKey)).map { (table: table, key: $0) } }
         guard !asked.isEmpty else { return [] }
-        let small = try schema().only(asked.flatMap { [$0.table, $0.key.parent] })
+        let read = try schema()
         return asked.compactMap { table, key -> KeptRelationship? in
-            let subject = RelationshipSubject(key, of: table), rows = RelationshipRows(subject, in: small), numbers = kept[table] ?? []
+            let subject = RelationshipSubject(key, of: table), rows = RelationshipRows(subject.key, in: read), numbers = kept[table] ?? []
             guard let marks = rows.marks else { return nil }
             let checks = numbers.filter { $0.number.measure.parentKey == key }.compactMap { rows.check($0, among: numbers) }
             return checks.isEmpty ? nil : KeptRelationship(subject: subject, checks: checks, marks: marks)

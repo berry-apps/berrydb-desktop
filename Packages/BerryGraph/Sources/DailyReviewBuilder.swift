@@ -96,7 +96,7 @@ public enum DailyReviewBuilder {
             titles += found.prefix(5).map { FindingWords.title($0, in: .english) } + planned.prefix(5).map(\.title)
         }
         let ran = Set(report.ran), withGap = Set(report.gaps.map(\.check)), checks = Finding.Check.Known.allCases.map { Finding.Check($0) }
-        let withoutUse = Set(report.notForEngine)
+        let withoutUse = Set(report.notForEngine + report.notAskedFor)
         return DailyReviewSummary(
             criticalCount: counts[0], warningCount: counts[1], infoCount: counts[2], topInsightTitles: Array(titles.prefix(5)),
             workloadSkipped: workloadSkipped, checksNotRun: checks.filter { !ran.contains($0) && !withoutUse.contains($0) },

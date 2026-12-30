@@ -42,7 +42,7 @@ struct DiagramRelationshipPanel: View {
             HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
                 Text(databaseText: title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: BerryTheme.Space.sm)
-                EvidenceLabel(mark: mark, text: mark == .notChecked ? L("Rows not checked") : mark.spoken).font(.caption).foregroundStyle(.secondary).fixedSize()
+                EvidenceLabel(mark: mark, text: mark.spoken).font(.caption).foregroundStyle(.secondary).fixedSize()
                 Button(action: onClose) { Image(systemName: "xmark") }.buttonStyle(.plain).iconName(L("Close"))
             }
             Text(databaseText: DiagramText.sentences(on: line, in: model).joined(separator: " "))

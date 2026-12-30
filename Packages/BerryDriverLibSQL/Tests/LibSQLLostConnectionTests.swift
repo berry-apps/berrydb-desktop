@@ -150,6 +150,46 @@ struct LibSQLLostConnectionTests {
         #expect(await connection.serverTransactionState() == .none)
     }
 
+    /// The connection still works, so it is the statement that took too long.
+    @Test("A read without an answer in time counts as stopped, and a write as unknown")
+    func requestWithoutAnAnswerInTime() async throws {
+        let server = try LoopbackHTTPStub { request in
+            let body = String(decoding: request.body, as: UTF8.self)
+            return body.contains("SELECT 4") || body.contains("INSERT") ? .hold : .answer(Self.closed)
+        }
+        defer { server.stop() }
+        let connection = try await within {
+            try await LibSQLDriver.connect(.libsql(host: "http://127.0.0.1:\(server.port)"), timeoutSeconds: 1)
+        }
+
+        let reads: [() async throws -> Void] = [
+            { try await run("SELECT 4", on: connection) }, { _ = try await connection.queryAll("SELECT 4") },
+        ]
+        for read in reads {
+            do {
+                try await read()
+                Issue.record("expected an error")
+            } catch {
+                #expect((error as? DriverError)?.isStopByServer == true, "\(error)")
+            }
+        }
+        await expectUnknownOutcome { try await run("INSERT INTO t VALUES (1)", on: connection) }
+        #expect(requests("INSERT", server).count == 1)
+        try await run("SELECT 5", on: connection)
+    }
+
+    @Test("A server that does not answer at all is a failed connection")
+    func connectionWithoutAnAnswer() async throws {
+        let server = try LoopbackHTTPStub { _ in .hold }
+        defer { server.stop() }
+        do {
+            _ = try await within {
+                try await LibSQLDriver.connect(.libsql(host: "http://127.0.0.1:\(server.port)"), timeoutSeconds: 1)
+            }
+            Issue.record("expected an error")
+        } catch DriverError.connectionFailed {}
+    }
+
     @Test("A read that is stopped takes the open transaction with it")
     func stopLosesTheTransaction() async throws {
         let server = try LoopbackHTTPStub { request in

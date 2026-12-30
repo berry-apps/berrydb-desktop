@@ -78,12 +78,13 @@ public struct FindingsReport: Sendable {
         public let schemaReadAt: Date, statisticsReadAt: Date?
         public let statisticsFailure: StatisticsFailure?
         public let isOneReading: Bool
-        public let notForEngine: [Finding.Check]
+        public let notForEngine: [Finding.Check], notAskedFor: [Finding.Check]
         /// In the order of the screen, without those of `notForEngine`.
         public let unchecked: [Unchecked]
 
-        /// How many checks this kind of database can have.
-        public var possible: Int { Finding.Check.Known.allCases.count - notForEngine.count }
+        /// How many checks this kind of database can have, without those of
+        /// `notAskedFor`.
+        public var possible: Int { Finding.Check.Known.allCases.count - notForEngine.count - notAskedFor.count }
 
         /// Whether one of them looks at the statistics of the server.
         public var needsStatistics: Bool {
@@ -100,7 +101,7 @@ public struct FindingsReport: Sendable {
             statisticsFailure = report.statisticsFailure
             isOneReading = report.isOneReading
             let without = report.notForEngine, gaps = Dictionary(grouping: report.gaps, by: \.check)
-            notForEngine = without
+            (notForEngine, notAskedFor) = (without, report.notAskedFor)
             unchecked = Finding.Group.allCases.flatMap(\.checks).filter { !without.contains($0) }
                 .compactMap { check in gaps[check].map { Unchecked(check: check, gaps: $0) } }
         }
@@ -123,7 +124,7 @@ public struct FindingsReport: Sendable {
     /// left out some tables is among them, with a gap for these.
     public let ran: [Finding.Check]
     /// Those that were put off. Each other one that is not in `ran` has a gap,
-    /// unless there was nothing to look at.
+    /// unless it is in `notAskedFor` or there was nothing to look at.
     public let pending: [Finding.Check]
     /// By check, and at most one for each reason.
     public let gaps: [FindingGap]
@@ -158,6 +159,12 @@ public struct FindingsReport: Sendable {
     /// Whether it is of a single reading that was not stored, so that nothing
     /// is known of the days before and nothing will be compared with it.
     public let isOneReading: Bool
+    /// The checks of rows for which nobody had any rows counted, and that found
+    /// nothing in a count for something else. That is no gap: rows are read only
+    /// when a person asks for it.
+    public internal(set) var notAskedFor: [Finding.Check] = []
+    /// Empty also where the numbers of the rows could not be looked up.
+    package var rowsToCheck = RowsToCheck()
 
     public init(
         items: [Item], ran: [Finding.Check], pending: [Finding.Check] = [], gaps: [FindingGap] = [],
@@ -195,14 +202,17 @@ public struct FindingsReport: Sendable {
     ///     in the days before.
     ///   - answers: the entries of the database. Names and descriptions among
     ///     them are left out.
+    ///   - measurements: what was counted in the rows of the same database.
+    ///     Without it the checks of the rows say that they did not look.
     ///   - dialect: writes the suggested statements; without one there are
     ///     none.
     /// - Throws: `RecordedSchemaReader.Refusal` when no schema is stored,
     ///   `CancellationError`, and an error of the store.
     public static func stored(
-        _ store: BerryStore, profileID: UUID, driver: DriverID, place: String?, answers: [SchemaAnnotation], dialect: (any SQLDialect)?
+        _ store: BerryStore, profileID: UUID, driver: DriverID, place: String?, answers: [SchemaAnnotation],
+        measurements: Measurements? = nil, dialect: (any SQLDialect)?
     ) throws -> FindingsReport {
-        try CheckedSchema.stored(store, profileID: profileID, driver: driver, place: place, dialect: dialect)
+        try CheckedSchema.stored(store, profileID: profileID, driver: driver, place: place, measurements: measurements, dialect: dialect)
             .report(answers: answers, dismissals: store.dismissedInsights(profileID: profileID))
     }
 
@@ -216,12 +226,15 @@ public struct FindingsReport: Sendable {
     ///     index had none, and not every server keeps that date.
     ///   - dismissals: when each finding was dismissed in an earlier version,
     ///     by its former ID, as in `BerryStore.dismissedInsights`.
+    ///   - measurements: what was counted in the rows of the same database, as
+    ///     `Measurements.all()` has it. Without it, as when it could not be
+    ///     looked up, the checks of the rows say that they did not look.
     /// - Throws: `CancellationError` alone.
     public static func once(
         _ snapshot: SchemaSnapshot, _ statistics: StatsReading, watches: [SchemaIndexWatch] = [], answers: [SchemaAnnotation],
-        dismissals: [String: Date] = [:], dialect: (any SQLDialect)?
+        dismissals: [String: Date] = [:], measurements: [TableRef: [Measurements.Kept]]? = nil, dialect: (any SQLDialect)?
     ) throws -> FindingsReport {
-        try CheckedSchema.once(snapshot, statistics, watches: watches, dialect: dialect)
+        try CheckedSchema.once(snapshot, statistics, watches: watches, measurements: measurements, dialect: dialect)
             .report(answers: answers, dismissals: dismissals)
     }
 }

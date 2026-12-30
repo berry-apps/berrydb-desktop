@@ -86,6 +86,14 @@ struct CatalogChecker {
             object.definition != nil && (parts.isEmpty || object.rules != nil) && unknown.isDisjoint(with: parts)
         }
 
+        /// Why something of it is not known.
+        var absence: Evidence.Reason {
+            switch object.unread {
+            case .refused(let words)?, .failed(let words)?: .failed(words)
+            case .noAnswer?, nil: rules.isBeyondLooks == true && object.definition != nil ? .overLimit(TableLooks.most) : .notGiven
+            }
+        }
+
         /// Whether a type is only the name of one, without its length.
         func isCut(_ type: String) -> Bool { unknown.contains("type_length") && !RecordedSchemaReader.isWholeType(type) }
 
@@ -125,31 +133,20 @@ struct CatalogChecker {
         _ check: Finding.Check.Known, needs parts: [String], into result: inout Result,
         _ look: (Table) -> (found: [Finding], isWhole: Bool)
     ) throws {
-        var failure: (words: String, tables: Int)?, notGiven = 0, notAsked = 0
-        func leaveOut(_ table: Table) {
-            if table.rules.isBeyondLooks == true, table.object.definition != nil { notAsked += 1 } else { notGiven += 1 }
-        }
+        var absences: [Evidence.Reason] = []
         for table in tables {
             try Task.checkCancellation()
-            switch table.object.unread {
-            case .refused(let words)?, .failed(let words)?:
-                failure = (failure?.words ?? words, (failure?.tables ?? 0) + 1)
-                continue
-            case .noAnswer?, nil: break
-            }
-            guard table.knows(parts) else {
-                leaveOut(table)
+            let absence = table.absence
+            var isRefused: Bool { if case .failed = absence { true } else { false } }
+            guard !isRefused, table.knows(parts) else {
+                absences.append(absence)
                 continue
             }
             let (found, isWhole) = look(table)
             result.found += found.sorted { ($0.place.column ?? "") < ($1.place.column ?? "") }
-            if !isWhole { leaveOut(table) }
+            if !isWhole { absences.append(absence) }
         }
-        if let failure { result.gaps.append(FindingGap(check: .init(check), reason: .failed(failure.words), tables: failure.tables)) }
-        if notGiven > 0 { result.gaps.append(FindingGap(check: .init(check), reason: .notGiven, tables: notGiven)) }
-        if notAsked > 0 {
-            result.gaps.append(FindingGap(check: .init(check), reason: .overLimit(TableLooks.most), tables: notAsked))
-        }
+        result.gaps += FindingGap.all(of: check, absences)
     }
 
     /// Of what stands in the catalog.

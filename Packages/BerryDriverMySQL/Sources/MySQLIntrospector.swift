@@ -289,6 +289,16 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// The only reader of SHOW CREATE. `kind` is for a sequence, which is
     /// listed as a table.
     func definition(of object: SchemaObject, as kind: String? = nil) async throws -> ShownDefinition {
+        guard let shown = try await shownDefinition(of: object, as: kind) else {
+            throw DriverError.queryFailed(message: "Cannot fetch DDL of \(object.name)", code: nil)
+        }
+        return shown
+    }
+
+    /// Nil where the server answers without the text, as it does for a
+    /// routine that the account may run and not read
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-procedure.html).
+    func shownDefinition(of object: SchemaObject, as kind: String? = nil) async throws -> ShownDefinition? {
         let qualified = object.database.map {
             "\(dialect.quoteIdentifier($0)).\(dialect.quoteIdentifier(object.name))"
         } ?? dialect.quoteIdentifier(object.name)
@@ -303,9 +313,7 @@ public struct MySQLIntrospector: TableTriggerReading {
         default: ("TABLE", 1)
         }
         let (row, hiding, laterMode) = try await connection.showCreate("SHOW CREATE \(kind ?? shown) \(qualified)")
-        guard let row, row.count > ddlColumn, case .text(let ddl) = row[ddlColumn] else {
-            throw DriverError.queryFailed(message: "Cannot fetch DDL of \(object.name)", code: nil)
-        }
+        guard let row, row.count > ddlColumn, case .text(let ddl) = row[ddlColumn] else { return nil }
         return ShownDefinition(sql: ddl, ownMode: ddlColumn == 2 ? row.text(1) : nil, hiding: hiding, laterMode: laterMode)
     }
 
@@ -772,7 +780,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_database)
     /// takes every database but the server's own four. An explicit selection
     /// may still name any database.
-    private func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) async throws -> String {
+    func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) async throws -> String {
         switch scope {
         case .allUserSchemas:
             if let defaultDatabase { return "\(column) = \(MySQLStringLiteral.render(defaultDatabase))" }

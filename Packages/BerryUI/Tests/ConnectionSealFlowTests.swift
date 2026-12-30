@@ -181,6 +181,14 @@ struct ConnectionSealFlowTests {
         #expect(profile.shownAddress.hasSuffix(other.lastPathComponent))
     }
 
+    @Test func textsThatAreNotStoredAreNamed() {
+        var profile = shop()
+        let words = "Does not keep the text of functions, procedures and triggers"
+        #expect(!profile.shownProtection.contains(words))
+        profile.keepsRoutineTexts = false
+        #expect(profile.shownProtection.contains(words))
+    }
+
     @Test func whatTheAppChangesRaisesNoQuestion() async throws {
         defer { file.remove() }
         var profile = shop()
@@ -560,6 +568,117 @@ struct ConnectionSealFlowTests {
         let chosen = try #require(vm.savedProfile(id: id))
         #expect(chosen.hasProtection(of: form))
         #expect(vm.changedProtections == [restored[1].id])
+    }
+
+    // MARK: The texts of the routines
+
+    /// The connection with one routine whose text is stored.
+    private func workspaceWithText(driverID: String = "postgres") throws -> (WorkspaceViewModel, ConnectionProfile) {
+        let profile = shop(driverID: driverID), vm = try workspace(with: profile)
+        try #require(vm.store).executeForTesting(
+            """
+            INSERT INTO schema_routine (profileID, database, name, kind, onDatabase, onTable, firstSeen, facts, text)
+            SELECT id, 'public', 'total', 'function', '', '', '2026-12-01', '{}', 'SELECT 1' FROM connection_profile
+            """)
+        return (vm, profile)
+    }
+
+    private func texts(_ vm: WorkspaceViewModel) throws -> Int {
+        try #require(vm.store).fetchForTesting("SELECT 1 FROM schema_routine WHERE text IS NOT NULL").count
+    }
+
+    /// The strictest settings keep no texts, so both ways that store them
+    /// delete those that are there.
+    @Test func theFormSaysThatTheStrictestSettingsDeleteTheTexts() async throws {
+        defer { file.remove() }
+        let (vm, profile) = try workspaceWithText()
+        #expect(!vm.review(of: profile).strictestDeletesTexts)
+        try change(vm, "isReadOnly = 1")
+        let review = vm.review(of: profile), opened = try #require(review.profile)
+        #expect(review.strictestDeletesTexts && review.keepStrictest != nil)
+
+        // To save the form as it opened leaves the stored protection alone.
+        var edited = opened
+        edited.name = "Renamed"
+        #expect(!review.deletesTexts(saving: edited, opened: opened))
+        #expect(await vm.saveEdited(profile: edited, secrets: ConnectionSecrets(), opened: opened))
+        #expect(try texts(vm) == 1)
+
+        // Any other protection takes the strictest settings along.
+        edited.sshAcceptsNewHostKeys = true
+        #expect(review.deletesTexts(saving: edited, opened: opened))
+        var keeping = edited
+        keeping.keepsRoutineTexts = true
+        #expect(!review.deletesTexts(saving: keeping, opened: opened))
+        #expect(await vm.saveEdited(profile: edited, secrets: ConnectionSecrets(), opened: opened))
+        #expect(try texts(vm) == 0)
+        #expect(vm.review(of: profile).notice == nil && !vm.review(of: profile).strictestDeletesTexts)
+    }
+
+    @Test func aChangedAddressSaysTooThatTheTextsGo() throws {
+        defer { file.remove() }
+        let (vm, profile) = try workspaceWithText()
+        try change(vm, "host = 'other.example'")
+        #expect(!vm.review(of: profile).strictestDeletesTexts, "its own protection is still known")
+        try change(vm, "isReadOnly = 1")
+        let review = vm.review(of: profile), opened = try #require(review.profile)
+        #expect(review.strictestDeletesTexts && review.keepStrictest == nil)
+        var edited = opened
+        edited.isReadOnly = false
+        #expect(review.deletesTexts(saving: edited, opened: opened))
+    }
+
+    @Test func aFormWithoutTextsToDeleteSaysNothing() throws {
+        defer { file.remove() }
+        // This kind of database has no routines.
+        let (vm, profile) = try workspaceWithText(driverID: "redis")
+        try change(vm, "isReadOnly = 1")
+        let review = vm.review(of: profile)
+        #expect(review.notice != nil && !review.strictestDeletesTexts)
+
+        var off = shop(), on = off
+        off.keepsRoutineTexts = false
+        on.isReadOnly = true
+        #expect(ConnectionReview().deletesTexts(saving: off, opened: on))
+        #expect(!ConnectionReview().deletesTexts(saving: off, opened: off))
+        #expect(!ConnectionReview().deletesTexts(saving: on, opened: on))
+        #expect(!ConnectionReview().deletesTexts(saving: off, opened: nil))
+    }
+
+    /// The setting is stored after everything else, since the texts go with it
+    /// and do not come back.
+    @Test func aSaveThatIsTakenBackKeepsTheTexts() throws {
+        defer { file.remove() }
+        let (vm, profile) = try workspaceWithText()
+        var edited = profile
+        edited.keepsRoutineTexts = false
+        edited.sshHost = "other.example"
+        vm.secretRemover = { _, _ in false }
+        vm.save(profile: edited, secrets: ConnectionSecrets())
+        #expect(vm.storeError != nil)
+        #expect(vm.savedProfile(id: profile.id)?.keepsRoutineTexts == true)
+        #expect(try texts(vm) == 1)
+
+        vm.secretRemover = { _, _ in true }
+        vm.save(profile: edited, secrets: ConnectionSecrets())
+        let saved = try #require(vm.savedProfile(id: profile.id))
+        #expect(!saved.keepsRoutineTexts && saved.sshHost == "other.example")
+        #expect(vm.profiles.first?.keepsRoutineTexts == false && vm.changedProtections.isEmpty)
+        #expect(try texts(vm) == 0)
+    }
+
+    /// The form shows the option as it was when it opened.
+    @Test func textsTurnedOnMeanwhileStay() async throws {
+        defer { file.remove() }
+        let (vm, on) = try workspaceWithText()
+        var opened = on
+        opened.keepsRoutineTexts = false
+        var edited = opened
+        edited.name = "Renamed"
+        #expect(await vm.saveEdited(profile: edited, secrets: ConnectionSecrets(), opened: opened))
+        let saved = try #require(vm.savedProfile(id: on.id))
+        #expect(saved.name == "Renamed" && saved.keepsRoutineTexts)
+        #expect(try texts(vm) == 1)
     }
 
     private final class Refuses: OwnerCheck, @unchecked Sendable {

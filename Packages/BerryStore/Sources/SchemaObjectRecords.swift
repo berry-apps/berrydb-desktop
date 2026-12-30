@@ -749,21 +749,40 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     /// changed. A new version of a table counts as `changed`, and a foreign
     /// key that is only added or removed as a relation.
     public var rulesChanged: Int
-    /// How many things changed: objects and foreign keys, each once.
+    /// Functions, procedures and triggers, each version once. They are read
+    /// after the tables.
+    public var routinesAdded: Int
+    public var routinesChanged: Int
+    public var routinesRemoved: Int
+    /// Why routines can have been missing from the list that found them added
+    /// or removed, or else from the list before it, as text of the reader. Nil
+    /// when none can: only then were `routinesRemoved` removed on the server
+    /// and not just taken out of the sight of the account.
+    public var routineListGaps: String?
+    /// How many things of the tables and views changed: objects and foreign
+    /// keys, each once. A change without any can have some in `routineCount`.
     public var itemCount: Int { added + changed + removed + relationsAdded + relationsRemoved + rulesChanged }
+    public var routineCount: Int { routinesAdded + routinesChanged + routinesRemoved }
     /// The start of the last whole reading before the one at `at`, and the
-    /// end of that one. Nil in a change that an earlier version recorded.
+    /// end of that one. The first is nil in a change that an earlier version
+    /// recorded, and in one that holds routines alone.
     public var previousCheckAt: Date?
     public var finishedAt: Date?
     /// Where the connection led, as `ConnectionProfile.placeFingerprint(database:)`
     /// has it. Tables that only an earlier place has count as removed here. Nil
     /// in a change that an earlier version recorded.
     public var place: String?
+    /// Whether what it lists as added, changed or removed can be what this
+    /// place and the one that the connection led to before have in different
+    /// ways. Kept with the change, since the routines of a place can be read
+    /// long after its tables, and the changes before this one can be deleted.
+    public var isAfterMove: Bool
 
     public init(
         id: Int64? = nil, profileID: UUID, at: Date,
         added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0,
-        previousCheckAt: Date? = nil, finishedAt: Date? = nil, place: String? = nil
+        routinesAdded: Int = 0, routinesChanged: Int = 0, routinesRemoved: Int = 0, routineListGaps: String? = nil,
+        previousCheckAt: Date? = nil, finishedAt: Date? = nil, place: String? = nil, isAfterMove: Bool = false
     ) {
         self.id = id
         self.profileID = profileID
@@ -774,9 +793,14 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
         self.relationsAdded = relationsAdded
         self.relationsRemoved = relationsRemoved
         self.rulesChanged = rulesChanged
+        self.routinesAdded = routinesAdded
+        self.routinesChanged = routinesChanged
+        self.routinesRemoved = routinesRemoved
+        self.routineListGaps = routineListGaps
         self.previousCheckAt = previousCheckAt
         self.finishedAt = finishedAt
         self.place = place
+        self.isAfterMove = isAfterMove
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
@@ -814,6 +838,29 @@ public struct SchemaGraphStateRecord: Codable, FetchableRecord, PersistableRecor
     /// Since when the query history of the profile lacks nothing that was
     /// logged; nil when nothing was ever missing.
     public var historyFrom: Date?
+    /// Since when the versions of routines are kept without a hole: the first
+    /// list, or the end of the last version that was deleted for its age.
+    public var routinesFrom: Date?
+    /// The start of the last reading that listed all routines. Nil while no
+    /// list was whole: which routines are new is not known then.
+    public var routinesCheckedAt: Date?
+    /// The start of the last reading that also asked for every text. See
+    /// `BerryStore.recordFullRoutineReading(profileID:startedAt:)`.
+    public var routinesReadInFullAt: Date?
+    /// Why routines can be missing from the last list, as text of the reader.
+    /// Nil when none can.
+    public var routineListGaps: String?
+    /// `ConnectionProfile.placeFingerprint(database:)` of the last list.
+    public var routinesPlace: String?
+    /// The same of the last list that was whole.
+    public var routinesListedPlace: String?
+    /// `selectedSchemas` at the last list that was whole, without the schemas
+    /// that were taken out of the scope since: their routines are deleted.
+    public var routinesScope: String?
+    /// JSON array of the schemas that this list left out. Without a choice
+    /// these are the other databases of a MySQL server, as a connection to one
+    /// of them reads that one alone.
+    public var routinesLeftOut: String?
 
     public init(profileID: UUID) {
         self.profileID = profileID
@@ -821,6 +868,44 @@ public struct SchemaGraphStateRecord: Codable, FetchableRecord, PersistableRecor
         detailedCount = 0
         revision = 0
     }
+}
+
+extension SchemaGraphStateRecord {
+    /// Whether the last whole list of routines was for every schema that is
+    /// read now. False before the first one.
+    package var hasListedRoutinesOfScope: Bool {
+        routinesCheckedAt != nil && RoutineListScope(self).covers(selectedSchemas.map(RoutineListScope.names))
+    }
+
+    /// `routinesLeftOut` as names.
+    package var schemasWithoutRoutineList: [String] { routinesLeftOut.map(RoutineListScope.names) ?? [] }
+}
+
+/// Which schemas the last whole list of routines was for. Of any other schema
+/// it is not known which routines were there before.
+struct RoutineListScope {
+    /// Nil for the default scope of the driver.
+    private let chosen: Set<String>?
+    private let leftOut: Set<String>
+
+    init(_ state: SchemaGraphStateRecord) {
+        chosen = state.routinesScope.map { Set(Self.names($0)) }
+        leftOut = Set(state.schemasWithoutRoutineList)
+    }
+
+    /// A trigger of the whole database has no schema and is in every list.
+    func has(_ schema: String?) -> Bool {
+        guard let schema else { return true }
+        return !leftOut.contains(schema) && chosen?.contains(schema) != false
+    }
+
+    fileprivate func covers(_ selected: [String]?) -> Bool {
+        guard let selected else { return chosen == nil }
+        return selected.allSatisfy(has)
+    }
+
+    /// None for a text that cannot be read, so that the list is read again.
+    fileprivate static func names(_ json: String) -> [String] { (try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? [] }
 }
 
 /// One object as a catalog listing reports it, before its columns are read.

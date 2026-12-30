@@ -48,7 +48,10 @@ package struct MySQLVersion {
     /// has it in the rows after the one it is about as well (observed on
     /// 8.4.13).
     ///
-    /// - Parameter largestSize: `MAX_DATA_LENGTH`.
+    /// - Parameter largestSize: `MAX_DATA_LENGTH`: for MyISAM how long the data
+    ///   file can become, for MEMORY about the memory that is reserved, and
+    ///   unused for InnoDB
+    ///   (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html).
     package func isUnopenedTable(engine: String?, rows: Int64?, largestSize: Int64?) -> Bool {
         guard !isOther else { return false }
         let givesZeros = major >= 8 && !isMariaDB

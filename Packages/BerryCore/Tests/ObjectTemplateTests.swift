@@ -61,6 +61,8 @@ struct ObjectTemplateTests {
             #expect(CreatedObject(sql, driver: .postgres) == nil)
         }
         #expect(CreatedObject("create or alter proc dbo.[a b] as select 1", driver: .sqlserver)?.name == "PROCEDURE dbo.[a b]")
+        #expect(CreatedObject("CREATE PROC dbo.load#1@a# AS SELECT 1", driver: .sqlserver)?.name == "PROCEDURE dbo.load#1@a#")
+        #expect(CreatedObject("CREATE PROC load @day int AS SELECT 1", driver: .sqlserver)?.name == "PROCEDURE load")
         // The kind is not that of what is created or changed, or has no name.
         for sql in [
             "CREATE PUBLICATION p FOR TABLE t", "ALTER ROLE bob IN DATABASE sales SET x = 1", "ALTER EXTENSION x ADD TABLE t",

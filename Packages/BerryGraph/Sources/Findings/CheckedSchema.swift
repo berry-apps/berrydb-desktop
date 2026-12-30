@@ -17,8 +17,12 @@ package struct CheckedSchema: Sendable {
     private let statisticsFailure: FindingsReport.StatisticsFailure?
     private var isOneReading = false
     /// How many tables a check can look at, and at how many those that need
-    /// numbers could not.
-    private let tables: Int, extents: [Finding.Check.Known: StatisticsResult.Extent]
+    /// numbers or rows could not.
+    private let tables: Int
+    private var extents: [Finding.Check.Known: StatisticsResult.Extent]
+    /// Without what was found, since that changes with a decision.
+    private var rowChecks: RowChecks
+    private var countedRows: RowChecks.Result?
 
     /// It compares the names of all tables, which takes about as long as all
     /// the other checks.
@@ -28,12 +32,15 @@ package struct CheckedSchema: Sendable {
     ///   - rows: the statistics of one reading.
     ///   - gaps: what that reading could not read, or nil when it did not say.
     ///   - failure: a later reading that gave no rows.
+    ///   - measurements: what was counted in the rows, as `Measurements.all()`
+    ///     has it. Nil when it could not be looked up.
     ///   - isWhole: false to put off the search for likely relationships, which
     ///     `withLikelyRelationships()` adds.
     /// - Throws: `CancellationError` alone.
     init(
         _ snapshot: SchemaSnapshot, rows: [SchemaStatsRecord], gaps: [FindingGap]?, failure: (at: Date, gaps: [FindingGap])? = nil,
-        watches: [SchemaIndexWatch] = [], spans: [SchemaStatsSpan] = [], dialect: (any SQLDialect)?, isWhole: Bool = true
+        watches: [SchemaIndexWatch] = [], spans: [SchemaStatsSpan] = [], measurements: [TableRef: [Measurements.Kept]]? = nil,
+        dialect: (any SQLDialect)?, isWhole: Bool = true
     ) throws {
         let objects = snapshot.objects.map(\.key)
         // A version that did not ask for `health` left the gaps of the reading
@@ -51,6 +58,8 @@ package struct CheckedSchema: Sendable {
         if !isRead {
             all += Finding.Check.Known.allCases.filter(\.needsNumbers).map { FindingGap(check: .init($0), reason: .notGiven) }
         }
+        let estimates = rows.compactMap { row in row.rows.map { (ObjectKey(database: row.database, name: row.name), $0) } }
+        rowChecks = try RowChecks(snapshot, measurements, tableRows: Dictionary(estimates, uniquingKeysWith: { first, _ in first }))
         try Task.checkCancellation()
 
         self.snapshot = snapshot
@@ -78,28 +87,31 @@ package struct CheckedSchema: Sendable {
 
     /// From what is stored of a connection, see `FindingsReport.stored`.
     package static func stored(
-        _ store: BerryStore, profileID: UUID, driver: DriverID, place: String?, dialect: (any SQLDialect)?, isWhole: Bool = true
+        _ store: BerryStore, profileID: UUID, driver: DriverID, place: String?, measurements: Measurements?, dialect: (any SQLDialect)?,
+        isWhole: Bool = true
     ) throws -> CheckedSchema {
         let snapshot = try RecordedSchemaReader(store: store).latest(profileID: profileID, driver: driver)
         let statistics = try place.map { try store.lastStatistics(profileID: profileID, place: $0) }
         let failure = try place.flatMap { try store.statisticsFailure(profileID: profileID, place: $0) }
         let watches = try place.map { try store.schemaIndexWatches(profileID: profileID, place: $0) } ?? []
         let spans = try place.map { try store.schemaStatsSpans(profileID: profileID, place: $0) } ?? []
+        let counted = try measurements?.all()
         try Task.checkCancellation()
         return try CheckedSchema(
             snapshot, rows: statistics?.rows ?? [], gaps: FindingGap.read(statistics?.gaps),
             failure: failure.map { (at: $0.at, gaps: FindingGap.read($0.gaps) ?? []) }, watches: watches, spans: spans,
-            dialect: dialect, isWhole: isWhole
+            measurements: counted, dialect: dialect, isWhole: isWhole
         )
     }
 
     /// From one reading that is not stored, see `FindingsReport.once`.
     /// Throws `CancellationError` alone.
     package static func once(
-        _ snapshot: SchemaSnapshot, _ statistics: StatsReading, watches: [SchemaIndexWatch] = [], dialect: (any SQLDialect)?
+        _ snapshot: SchemaSnapshot, _ statistics: StatsReading, watches: [SchemaIndexWatch] = [],
+        measurements: [TableRef: [Measurements.Kept]]? = nil, dialect: (any SQLDialect)?
     ) throws -> CheckedSchema {
         var checked = try CheckedSchema(
-            snapshot, rows: statistics.rows, gaps: statistics.gaps, watches: watches, dialect: dialect
+            snapshot, rows: statistics.rows, gaps: statistics.gaps, watches: watches, measurements: measurements, dialect: dialect
         )
         checked.isOneReading = true
         return checked
@@ -117,6 +129,18 @@ package struct CheckedSchema: Sendable {
         return whole
     }
 
+    /// With what was counted in the rows since. All that the other checks found
+    /// stays, since they look at no row, and so does the order of
+    /// `FindingsReport.rowsToCheck`.
+    ///
+    /// - Parameter numbers: as `measurements` of `init`.
+    /// - Throws: `CancellationError` alone.
+    package func withMeasurements(_ numbers: [TableRef: [Measurements.Kept]]?) throws -> CheckedSchema {
+        var counted = self
+        counted.rowChecks = try RowChecks(snapshot, numbers, after: rowChecks)
+        return counted
+    }
+
     /// Puts the answers beside the findings. A likely relationship that a
     /// person decided is no finding any more, unless somebody wrote a text
     /// about it, which stays in sight.
@@ -126,6 +150,25 @@ package struct CheckedSchema: Sendable {
     package func report(answers: [SchemaAnnotation], dismissals: [String: Date] = [:]) -> FindingsReport {
         let known = FindingAnswers(answers, engine: snapshot.engine, collation: snapshot.facts?.collation)
         let decisions = RelationshipDecisions(answers, engine: snapshot.engine, collation: snapshot.facts?.collation)
+        let relationships = DecidedRelationships(decisions, in: snapshot)
+        return withRows(relationships).report(known, relationships, dismissals)
+    }
+
+    /// With what the rows show once the decisions of `decided` count.
+    private func withRows(_ decided: DecidedRelationships) -> CheckedSchema {
+        let rows = rowChecks.run(decided, in: snapshot)
+        var whole = self
+        whole.found = Self.inOrder(found.map(rowChecks.withCount) + rows.found)
+        whole.gaps = Self.joined(gaps + rows.gaps)
+        whole.extents.merge(rows.extents) { $1 }
+        whole.countedRows = rows
+        return whole
+    }
+
+    private func report(
+        _ known: FindingAnswers, _ relationships: DecidedRelationships, _ dismissals: [String: Date]
+    ) -> FindingsReport {
+        let decisions = relationships.decisions
         let open = Set(CatalogChecks.withoutDecided(found, decisions, in: snapshot).open.map(\.id))
         let sharers = sharers(of: dismissals)
         let items = found.compactMap { finding -> FindingsReport.Item? in
@@ -143,14 +186,17 @@ package struct CheckedSchema: Sendable {
             )
         }
         let ran = Finding.Check.Known.allCases.map { Finding.Check($0) }.filter(hasLooked)
-        return FindingsReport(
+        var report = FindingsReport(
             items: items, ran: ran, pending: Array(pending), gaps: gaps, noLongerFound: withoutFinding(known, ran: ran),
-            decided: found.count - items.count, relationships: DecidedRelationships(decisions, in: snapshot),
+            decided: found.count - items.count, relationships: relationships,
             waiting: waiting, sizes: sizes, schemaReadAt: snapshot.readAt, statisticsReadAt: statisticsReadAt,
             statisticsFailure: statisticsFailure, engine: snapshot.engine, isWithoutTables: snapshot.objects.isEmpty,
             seesEverything: snapshot.seesEverything, schemas: chosenSchemas,
             isOneReading: isOneReading
         )
+        report.rowsToCheck = countedRows?.toCheck ?? RowsToCheck()
+        report.notAskedFor = notAskedFor
+        return report
     }
 
     /// An ID without the schema counts only while one thing has it. With tables
@@ -188,29 +234,39 @@ package struct CheckedSchema: Sendable {
         return isOwn ? nil : schemas.sorted()
     }
 
+    private var notAskedFor: [Finding.Check] { countedRows?.notAskedFor.map { Finding.Check($0) } ?? [] }
+
     /// Whether a check looked at any table or view.
     private func hasLooked(_ check: Finding.Check) -> Bool {
-        guard !snapshot.objects.isEmpty else { return false }
+        guard !snapshot.objects.isEmpty, !notAskedFor.contains(check) else { return false }
         let own = gaps.filter { $0.check == check }
         guard !pending.contains(check), !own.contains(where: { $0.tables == nil }) else { return false }
         if own.isEmpty || found.contains(where: { $0.check == check }) { return true }
         // The gaps of a check of numbers can count one table for several
-        // reasons.
-        if let known = check.known, known.needsNumbers { return extents[known].map { $0.left < $0.tables } ?? false }
+        // reasons, and one of rows looks only at some tables.
+        if let known = check.known, known.needsNumbers || known.needsRows { return extents[known].map { $0.left < $0.tables } ?? false }
         return own.reduce(0) { $0 + ($1.tables ?? 0) } < tables
     }
 
     /// Answers without their finding, of checks that would have found it. The
     /// snapshot knows which tables the server refused, and nothing knows which
     /// others a check left out.
+    ///
+    /// A check of the rows knows it by the place, also where it is not in `ran`:
+    /// one relationship was counted, and nobody asked for the other columns.
     private func withoutFinding(
         _ answers: FindingAnswers, ran: [Finding.Check]
     ) -> [(entry: SchemaAnnotation, candidate: Finding?)] {
+        let ofRows = Finding.Check.Known.allCases.filter(\.needsRows).map { Finding.Check($0) }
         let unsure = Set(gaps.filter { gap in
+            // Only where no number could be looked up nothing is known of any
+            // place.
+            if gap.check.known?.needsRows == true { return gap.tables == nil }
             if case .failed = gap.reason { return gap.check.known?.needsNumbers == true }
             return true
         }.map(\.check))
-        let lost = answers.withoutFinding(among: found, ran: Set(ran).subtracting(unsure), in: snapshot)
+        let lost = answers.withoutFinding(among: found, ran: Set(ran + ofRows).subtracting(unsure), in: snapshot)
+            .filter { countedRows?.isUnsure(of: $0.entry) != true }
         guard waiting != nil, lost.contains(where: { $0.entry.field.check == .indexIdle }) else { return lost }
         // The server can have begun to count anew. An index is then watched
         // again, and nobody knows yet whether something uses it.

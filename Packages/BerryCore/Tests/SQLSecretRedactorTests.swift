@@ -189,6 +189,27 @@ struct SQLSecretRedactorTests {
         }
     }
 
+    /// In any other statement a name such as token is a column that rows are
+    /// looked for by.
+    @Test func aTokenColumnInAnOrdinaryStatementStays() {
+        for sql in [
+            "SELECT * FROM sessions WHERE token = 'x1' AND api_key <> 'x2'", "UPDATE sessions SET api_key = 'x1'",
+            "INSERT INTO sessions (name, token) VALUES ('ann', 'x1')",
+            "DROP FUNCTION f; SELECT * FROM sessions WHERE token = 'x1'", "CREATE VIEW v AS SELECT 'x1' AS token, 'function' AS kind",
+            "SELECT 'create trigger' AS a, token FROM sessions WHERE token = 'x1'",
+            "SELECT * FROM sessions WHERE token = 'x1'; CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        ] {
+            for driver in [DriverID.postgres, .sqlite, nil] { #expect(redact(sql, driver) == sql) }
+        }
+    }
+
+    /// PostgreSQL lists the settings of a function as `name=value`.
+    @Test func aSecretInTheSettingsOfAFunctionIsMasked() {
+        #expect(SQLSecretRedactor.redact(prose: "app.api_key=hunter3") == "app.api_key=\(mask)")
+        #expect(SQLSecretRedactor.redact(prose: "app.secret_key=hunter3") == "app.secret_key=\(mask)")
+        #expect(SQLSecretRedactor.redact(prose: "search_path=app, public") == "search_path=app, public")
+    }
+
     @Test func redactsMySQLIdentifiedBy() {
         #expect(redact("CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'", .mysql)
             == "CREATE USER `app`@`%` IDENTIFIED BY '\(mask)'")
@@ -332,7 +353,21 @@ struct SQLSecretRedactorTests {
             ("SELECT * FROM users WHERE name = 'ann' AND password IS NOT NULL", .postgres),
             ("INSERT INTO users (name, password) VALUES ('ann', 'x')", .mysql),
             ("SELECT 'IDENTIFIED BY ''hunter2''', note FROM t", .mysql),
+            ("SELECT 'Use the form', 'IDENTIFIED BY ''x''', note FROM t", .mysql),
+            ("SELECT 'Use the password ''reset'' once', 'If the password ''x'' is old', note FROM t", .mysql),
             ("SELECT 1 -- the password of 'ann' is old", .postgres),
+            // Names of tables and columns, with no statement about an account.
+            ("identified by.identified by (identified by, id)", .postgres), ("SELECT 1; identified by.identified by (id)", .mysql),
+            // A column, a variable and an argument with another name.
+            ("UPDATE users SET app_password = new_password, note = 'x' WHERE id = 1", .postgres),
+            ("UPDATE users SET password = new_password WHERE id = 1", .postgres),
+            ("UPDATE users u JOIN (SELECT id, pw FROM n) n ON n.id = u.id SET u.password = n.pw", .mysql),
+            ("UPDATE users u JOIN (SELECT id, pw FROM n) n ON n.id = u.id SET u.app_password = n.pw, u.password = n.pw", .mysql),
+            ("ALTER TABLE t ALTER a SET DEFAULT 1, ADD CHECK (password = other)", .postgres),
+            ("SET app.x_password = f('kept')", .postgres),
+            ("LOAD DATA INFILE 'a.csv' INTO TABLE users (@b) SET password = @b", .mysql), ("SET app.city = kept", .postgres),
+            ("EXEC dbo.add_user @name = 'ann', @password = @p", .sqlserver), ("EXEC sp_addlogin @name, @password", .sqlserver),
+            ("SELECT add_user(p_name => 'ann', p_password => v_password)", .postgres),
             ("SELECT secret, pwd FROM users WHERE secret = 'x' AND pwd = 'y'", .sqlserver),
             ("SELECT * FROM log WHERE line LIKE '%password=x%' OR line = 'reset the password = now'", .postgres),
             ("SELECT 'https://db.example/reset?user=a@b', 'password'", .postgres),
@@ -352,6 +387,7 @@ struct SQLSecretRedactorTests {
             (#"CREATE TABLE t (a int COMMENT 'the "password" of ann', b int COMMENT 'old password "x"')"#, .mysql),
             ("CREATE TABLE t (a int) ENGINE=SPIDER `REMOTE_USER`='ann' `REMOTE_TABLE`='t'", .mysql),
             ("SELECT 'https://db.example:443/a?b=c@d', 'https://db.example/a?user=b&next=c'", .postgres),
+            ("INSERT INTO repos VALUES ('https://contoso@dev.azure.com/contoso/app', 'https://ann.nguyen-2024@git.example/app')", .postgres),
             ("SELECT * FROM OPENROWSET(BULK 'C:\\a.csv', FORMATFILE = 'C:\\a.fmt', SINGLE_CLOB) AS r", .sqlserver),
             ("SELECT * FROM OPENROWSET('p', 'Server=db;Trusted_Connection=yes', 'SELECT 1') AS r", .sqlserver),
             ("SELECT * FROM OPENROWSET('p', 'db';'sa';'', 'SELECT 1') AS r", .sqlserver),
@@ -492,15 +528,16 @@ struct SQLSecretRedactorTests {
         expectLinearTime { "x " + (0..<$0).map { "OPENROWSET($a\($0)$ " }.joined() + "\n'" }
     }
 
-    private func expectLinearTime(
-        _ text: (Int) -> String, redact: (String) -> String = { SQLSecretRedactor.redact($0, driver: .mysql) }
+    /// - Parameter pieces: How many the shorter text has.
+    func expectLinearTime(
+        _ text: (Int) -> String, pieces: Int = 2_000, redact: (String) -> String = { SQLSecretRedactor.redact($0, driver: .mysql) }
     ) {
         let clock = ContinuousClock()
         func time(_ count: Int) -> Duration {
             let long = text(count)
             return (0..<3).map { _ in clock.measure { _ = redact(long) } }.min() ?? .zero
         }
-        let short = time(2_000), long = time(16_000)
+        let short = time(pieces), long = time(pieces * 8)
         #expect(long < short * 32, "\(short), then \(long)")
     }
 

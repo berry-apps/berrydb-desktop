@@ -1,6 +1,7 @@
 import BerryCore
 import BerryCredentials
 import BerryDriverKit
+import BerryGraph
 import BerryStore
 import BerryTunnel
 import Foundation
@@ -150,6 +151,7 @@ extension ConnectionProfile {
         if asksForOwner { parts.append(L("Touch ID or the password of this Mac")) }
         if sshAcceptsNewHostKeys { parts.append(L("Trust new servers without asking")) }
         if historyEnabled { parts.append(L("Log queries to history")) }
+        if !keepsRoutineTexts { parts.append(L("Does not keep the text of functions, procedures and triggers")) }
         return SSHSecretNeeded.shown(parts.joined(separator: " · "))
     }
 
@@ -180,6 +182,24 @@ struct ConnectionReview {
 
     /// Whether the owner of the Mac can confirm the connection as it is.
     var hasUnconfirmed = false
+
+    /// The stored connection keeps the texts of its routines, and the
+    /// strictest protection that stands in for its own does not.
+    var strictestDeletesTexts = false
+
+    static var savingDeletesTexts: String {
+        L("Saving the connection deletes the stored text of its functions, procedures and triggers.")
+    }
+
+    /// Whether to save `edited` deletes the stored texts of the routines. What
+    /// stands in for a protection that is not confirmed is stored only once
+    /// some of it was changed, as `WorkspaceViewModel.save` decides.
+    ///
+    /// - Parameter opened: what the fields of the form were filled with.
+    func deletesTexts(saving edited: ConnectionProfile, opened: ConnectionProfile?) -> Bool {
+        guard let opened, !edited.keepsRoutineTexts else { return false }
+        return opened.keepsRoutineTexts || (strictestDeletesTexts && !edited.hasProtection(of: opened))
+    }
 
     func savedSecret(_ kind: KeychainService.SecretKind, of id: UUID) -> String? {
         usesSavedSecrets ? KeychainService.readPassword(kind: kind, profileID: id) : nil
@@ -390,9 +410,11 @@ extension WorkspaceViewModel {
             review.notice = Self.strictNotice(for: unconfirmed)
             review.hasUnconfirmed = OwnerAuthentication.isPossible
             review.keepStrictest = { [weak self] in try self?.keepStrictProtection(of: unconfirmed) }
+            review.strictestDeletesTexts = Self.losesTexts(unconfirmed)
         case .changed(let saved):
             review.profile = saved.profile
             review.hasUnconfirmed = OwnerAuthentication.isPossible
+            review.strictestDeletesTexts = Self.losesTexts(saved)
             let address = L("The address of this connection is not confirmed, so its saved passwords are not used. Check every tab, type its passwords again and save.")
             withhold(saved.isProtectionSealed ? address : address + " " + Self.strictNotice(for: saved))
         case .locked:
@@ -402,6 +424,13 @@ extension WorkspaceViewModel {
         case .gone: break
         }
         return review
+    }
+
+    /// The option is there for every kind of database and means something for
+    /// those with routines.
+    private static func losesTexts(_ saved: SealedConnection) -> Bool {
+        guard let driver = saved.stored.driver, SchemaSnapshot.Engine(driver: driver) != nil else { return false }
+        return saved.stored.keepsRoutineTexts && !saved.profile.keepsRoutineTexts
     }
 
     private static func strictNotice(for unconfirmed: SealedConnection) -> String {

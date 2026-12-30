@@ -486,6 +486,19 @@ struct SampleDatabaseTests {
         return groups.groups
     }
 
+    /// The entries of the recorded history, newest first, for the message of a
+    /// test that finds another number of them.
+    private func entries(in viewModel: WorkspaceViewModel) async throws -> [String] {
+        var entries: [String] = []
+        for mark in try await viewModel.timelineSnapshots() {
+            let changes = try await groups(of: mark, in: viewModel).map { group in
+                "\(group.id.name) \(group.change.map { "\($0)" } ?? "kept") \(group.rows)"
+            }
+            entries.append("\(mark.at): \(changes.joined(separator: "; "))")
+        }
+        return entries
+    }
+
     /// The first sample opens with a history that shows an added, a changed
     /// and a removed item, every entry of it before the moment it was
     /// written, and the pass over the file itself finds nothing changed.
@@ -648,6 +661,8 @@ struct SampleDatabaseTests {
         let introspector = connection.introspector
         let coordinator = HarvestCoordinator(store: store, introspector: { _ in introspector })
         let outcome = await coordinator.request(.userAction, for: profileID)
+        // The rules are read after the outcome.
+        await coordinator.waitUntilIdle(profileID: profileID)
         await connection.close()
         guard case .updated = outcome else {
             Issue.record("the pass did not complete: \(outcome)")
@@ -693,12 +708,14 @@ struct SampleDatabaseTests {
         let session = try #require(viewModel.session)
         for try await _ in session.connection.execute("DROP TABLE reviews") {}
         await viewModel.harvestGraphNow()
-        #expect(try await viewModel.timelineSnapshots().count == 4)
+        let dropped = try await entries(in: viewModel)
+        #expect(dropped.count == 4, "\(dropped.joined(separator: "\n"))")
         viewModel.disconnect()
         await viewModel.closingGraphWork?.value
         await viewModel.connect(profile: profile, dataDirectory: directory)
         await viewModel.harvestGraphNow()
-        #expect(try await viewModel.timelineSnapshots().count == 4)
+        let reopened = try await entries(in: viewModel)
+        #expect(reopened.count == 4, "\(reopened.joined(separator: "\n"))")
         viewModel.disconnect()
     }
 

@@ -201,6 +201,7 @@ make run
 ### 2. Navigating the Schema
 - Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Quick Info** shows columns, keys, and indexes.
 - Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info**. The last two open one tab with the table's structure, size, and definition; its foreign keys lead to the other tables.
+- **Database** → **Routines…** lists functions, procedures, and triggers with the tables they use; the tab of a table lists those that use it.
 
 ### 3. Writing Queries & Using the AI Copilot
 - Press **⌘T** to open a new query editor tab.

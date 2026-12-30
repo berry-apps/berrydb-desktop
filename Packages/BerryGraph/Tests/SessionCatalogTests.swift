@@ -54,7 +54,7 @@ private struct WholeReading {
             return snapshot
         }
         #expect(snapshot.objects.allSatisfy { $0.unread == nil && $0.definition != nil && $0.rules != nil })
-        return heard.statements
+        return heard.texts
     }
 
     /// `sql` without its texts, in which a name is only compared.
@@ -71,12 +71,6 @@ private struct WholeReading {
         return Set(expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
             Range(match.range(at: 1), in: text).map { String(text[$0]) }
         })
-    }
-
-    private final class Heard: Sendable {
-        private let all = Mutex<[String]>([])
-        var statements: [String] { all.withLock { $0 } }
-        func add(_ sql: String) { all.withLock { $0.append(sql) } }
     }
 }
 

@@ -73,6 +73,31 @@ struct MySQLAccountRightsTests {
         #expect(!rights("12.3.1-MariaDB").canBeDenied && !rights("26.10.0").canBeDenied)
     }
 
+    /// A pattern that can fit has to be enough here too.
+    @Test func oneOfSeveralRightsIsEnoughInEachDatabase() {
+        func has(_ rights: MySQLAccountRights, in names: [String]?) -> Bool {
+            rights.hasAny(of: ["SELECT", "EXECUTE"], orOf: ["EXECUTE"], in: names)
+        }
+        #expect(has(rights("8.4.3", ["SELECT"]), in: nil) && !has(rights("8.4.3", [], ["shop": ["EXECUTE"]]), in: nil))
+        #expect(!has(rights("8.4.3", [], ["shop": ["SELECT"]]), in: ["shop"]))
+        let both = rights("11.8.2-MariaDB", [], [#"shop\_dev"#: ["EXECUTE"], "crm": ["EXECUTE"]])
+        #expect(has(both, in: ["shop_dev", "crm"]) && !has(both, in: ["crm", "other"]))
+        #expect(!has(rights("11.8.2-MariaDB", [], ["shop": ["EXECUTE"], "sho%": ["SELECT"]]), in: ["shop"]))
+    }
+
+    @Test func aLineOfTheGrantsIsReadByItsObject() {
+        var read = MySQLAccountRights(version: "8.4.13")
+        for line in [
+            "GRANT SELECT, CREATE ROUTINE ON *.* TO `a`@`%` WITH GRANT OPTION", "GRANT SHOW_ROUTINE ON *.* TO `a`@`%`",
+            "GRANT EXECUTE ON `it``s`.* TO `a`@`%`", "GRANT SELECT (`x`), INSERT ON `shop`.`t` TO `a`@`%`", "GRANT `r`@`%` TO `a`@`%`",
+            "GRANT PROXY ON ``@`` TO `a`@`%`", "SET DEFAULT ROLE `r` FOR `a`@`%`", "",
+        ] { read.readGrant(line) }
+        #expect(read.global == ["SELECT", "CREATE ROUTINE", "SHOW_ROUTINE"] && read.schemas == ["it`s": ["EXECUTE"]])
+        #expect(read.revoked.isEmpty && !read.hasPartialRevokes)
+        read.readGrant("REVOKE SELECT ON `shop`.* FROM `a`@`%`")
+        #expect(read.revoked == ["shop": ["SELECT"]] && read.hasPartialRevokes)
+    }
+
     @Test func aServerWithTheVersionOfAMySQLProvesNothing() {
         #expect(!rights("8.0.11-TiDB-v8.5.0", ["SELECT", "INSERT"]).seeEverything(in: ["shop"]))
     }

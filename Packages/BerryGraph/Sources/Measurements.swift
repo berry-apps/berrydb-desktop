@@ -193,17 +193,19 @@ public struct Measurements: Sendable {
             )
         case .missingRight, .serverDoesNotCount, .serverError, .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView,
              .viewHoldsNoRows, .noStatistics, .notGiven, .engineHasNone, .stoppedByServer, .connectionLost, .cannotCompare, .overLimit,
-             .unknown:
+             .rowsNotChecked, .rowsCheckedInPart, .tableChanged, .unknown:
             return evidence
         }
     }
 
     /// Of the names and types of the columns and of the primary key. The order
     /// of the columns, a default and whether a column can be NULL say nothing
-    /// about what was counted.
+    /// about what was counted. A type goes without its schema: PostgreSQL
+    /// writes that by the search path of the session, so two readings of one
+    /// table can give `mood` and `public.mood`.
     public static func mark(of columns: [ColumnInfo]) -> String {
         CatalogChecker.mark(columns.sorted { $0.name < $1.name }.flatMap { column -> [String?] in
-            [column.name, column.exactType ?? column.declaredType, column.isPrimaryKey ? "key" : nil]
+            [column.name, SearchPath.withoutSchemas(column.exactType ?? column.declaredType), column.isPrimaryKey ? "key" : nil]
         })
     }
 

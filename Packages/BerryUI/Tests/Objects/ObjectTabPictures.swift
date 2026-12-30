@@ -18,13 +18,14 @@ struct ObjectTabPictures {
 
     private func makeState(
         of object: SchemaObject = ObjectSamples.object(), at section: ObjectTabState.Section = .overview, driver: DriverID = .postgres,
-        database: String = "shop", _ server: ObjectServer = ObjectServer()
+        database: String = "shop", isProduction: Bool = false, _ server: ObjectServer = ObjectServer()
     ) async -> ObjectTabState {
         // The servers give the same comment beside the numbers.
         server.change { $0.rules?.comment = $0.stats.comment ?? "" }
         let state = ObjectTabState(
             object, at: section, driver: driver, database: database, reader: server.reader,
-            isTransactionOpen: { server.isTransactionOpen }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+            isTransactionOpen: { server.isTransactionOpen }, isProduction: { isProduction }, pasteboard: .withUniqueName(),
+            now: { ObjectSamples.day }
         )
         state.show(section)
         await state.waitUntilRead()
@@ -59,6 +60,74 @@ struct ObjectTabPictures {
                 "object-overview-findings\(suffix)", size: size, settle: .milliseconds(400),
                 ObjectTabView(state: state, isConnectionLost: false, openFindings: 3) { _ in }
             )
+        }
+    }
+
+    // MARK: Functions, procedures and triggers
+
+    private func writePage(_ name: String, _ state: ObjectTabState, reading: RoutineReadingNotice = RoutineReadingNotice()) async throws {
+        await state.readStored()
+        for (suffix, size) in [("", Self.size), ("-narrow", Self.narrowest)] {
+            try await ViewSnapshot.write(
+                "object-\(name)\(suffix)", size: size, looks: ViewSnapshot.Look.allCases, settle: .milliseconds(400),
+                ObjectTabView(state: state, isConnectionLost: false, hasHistory: true, routineReading: reading) { _ in }
+            )
+        }
+    }
+
+    @Test func routines() async throws {
+        let object = ObjectSamples.object("close_month", .procedure, schema: "shop"), server = ObjectServer()
+        server.change {
+            $0.routines = [ListedRoutines.closeMonth]
+            $0.recorded = .read(ListedRoutines.recorded)
+        }
+        try await writePage("routine-overview", await makeState(of: object, server))
+
+        server.change {
+            $0.routines = [ListedRoutines.routine(ListedRoutines.id("close_month"), unread: .notReadYet)]
+            $0.recorded = .notRead(StoredSchemaStatus(connection: .production, state: nil))
+        }
+        try await writePage("routine-unread", await makeState(of: object, driver: .sqlserver, server))
+
+        // One name on two tables.
+        let triggers = ObjectServer()
+        triggers.change {
+            $0.routines = ["orders", "customers"].map { table in
+                ListedRoutines.info(
+                    ListedRoutines.id("log", .trigger, on: table),
+                    [RoutineUse(target: .object(ListedRoutines.table("audit_log")), action: .writes, basis: .text)],
+                    facts: RoutineFacts(settings: [], timing: "AFTER", events: [.insert, .update], isDisabled: table == "orders")
+                )
+            }
+            $0.recorded = .read(RecordedRoutine())
+        }
+        try await writePage("routine-two-triggers", await makeState(of: ObjectSamples.object("log", .trigger, schema: "shop"), triggers))
+    }
+
+    /// Below the keys of a table, so without its columns.
+    @Test func routinesOfATable() async throws {
+        let object = ObjectSamples.object(schema: "shop"), table = ListedRoutines.table("orders"), server = ObjectServer()
+        server.change {
+            $0.detail = ObjectSamples.detail("orders", schema: "shop", [ObjectSamples.column("id", "bigint", isKey: true)])
+            $0.keys = []
+        }
+        let shop = ListedRoutines.catalog(ListedRoutines.shop, listGaps: [.missingRight("TRIGGER")], views: ListedRoutines.views)
+        let many = (0..<30).map { ListedRoutines.routine(ListedRoutines.id("import_orders_\($0)"), writes: ["orders"]) }
+        func using(_ table: TableRef, _ catalog: RoutineCatalog) -> StoredRoutines<TableRoutines> {
+            .read(TableRoutines(catalog.using(table), on: table))
+        }
+        let trigger = ListedRoutines.routine(ListedRoutines.id("log_change", .trigger, on: "orders"), writes: ["audit_log"])
+        let states: [(name: String, stored: StoredRoutines<TableRoutines>, driver: DriverID)] = [
+            ("found", using(table, shop), .postgres), ("many", using(table, ListedRoutines.catalog(many + [trigger])), .postgres),
+            ("none", using(ListedRoutines.table("nothing"), shop), .sqlserver),
+            ("empty", using(table, ListedRoutines.catalog([])), .postgres),
+            ("production", .notRead(StoredSchemaStatus(connection: .production, state: nil)), .postgres),
+            ("unsaved", .notRead(StoredSchemaStatus(connection: .unsaved, state: nil)), .postgres),
+            ("not-read-yet", .notRead(StoredSchemaStatus(connection: .saved(hasSchemas: true), state: nil)), .postgres),
+        ]
+        for (name, stored, driver) in states {
+            server.change { $0.routinesUsing = stored }
+            try await writePage("table-routines-\(name)", await makeState(of: object, driver: driver, server))
         }
     }
 
@@ -155,6 +224,7 @@ struct ObjectTabPictures {
             ("size-estimated", Evidence(
                 count: .estimate, source: .storedSize(.notGiven), readAt: day, isKeptForADay: true, refreshCommand: "ANALYZE TABLE"
             )),
+            ("definition-text", Evidence(count: .estimate, source: .definitionText, readAt: day)),
             ("failed", Evidence(count: .notCounted, reason: .failed("permission denied for schema crm"))),
         ]
         for (name, evidence) in panels {
@@ -213,11 +283,26 @@ struct ObjectTabPictures {
                 ObjectSamples.column("day", "date", isNullable: true), ObjectSamples.column("total", "numeric", isNullable: true),
             ])
             $0.stats = TableStats(estimatedRowCount: nil, sizeBytes: 0, engine: nil, comment: nil)
+            $0.sources = ObjectSamples.sources
+            $0.listed = ObjectSamples.listed
         }
         try await write("object-view", await makeState(of: ObjectSamples.object("daily_revenue", .view), server))
+        server.change { $0.sources = ["daily_revenue": ViewColumns(sources: ["day": nil, "total": nil], isFoundInText: true)] }
         try await write(
             "object-view-sqlite", await makeState(of: ObjectSamples.object("daily_revenue", .view, schema: nil), driver: .sqlite, database: "shop.sqlite", server)
         )
+        server.change { $0.sources = ObjectSamples.sources }
+        try await write("object-view-narrow", await makeState(of: ObjectSamples.object("daily_revenue", .view), server), size: Self.narrowest)
+        server.change { $0.sources = ["daily_revenue": ViewColumns(gap: .missingRight(nil))] }
+        try await write("object-view-sources-refused", await makeState(of: ObjectSamples.object("daily_revenue", .view), driver: .mysql, server))
+        server.change { $0.sources = ObjectSamples.sources }
+        let production = await makeState(of: ObjectSamples.object("daily_revenue", .view), isProduction: true, server)
+        try await write("object-view-production", production)
+        production.schemaWasListed(.listed)
+        production.readIfNeeded()
+        await production.waitUntilRead()
+        try await write("object-view-production-not-read-again", production)
+        try await write("object-view-production-not-read-again-narrow", production, size: Self.narrowest)
     }
 
     @Test func longNames() async throws {

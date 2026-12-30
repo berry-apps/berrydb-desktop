@@ -88,6 +88,97 @@ enum MySQLViewText {
         return Array(sources)
     }
 
+    /// The tables and views in the FROM of the outermost query, by the name
+    /// they have there in lower case. A name is left out when it stands for a
+    /// derived table or one of WITH, when two are the same in lower case, and
+    /// when the text beside it is not recognised, so that a column is never
+    /// given to a wrong table. Nil for a UNION, whose columns come from
+    /// several.
+    static func outermostTables(of text: String) -> [String: TableRef]? {
+        guard let tokens = tokens(of: text) else { return [:] }
+        /// `tables` is a list in parentheses, as a join is written.
+        enum Level { case outermost, tables, other }
+        var levels = [Level.outermost]
+        var isListing = false, isExpected = false
+        var tables: [String: TableRef] = [:]
+        var others: Set<String> = []
+        func note(_ name: String, _ table: TableRef?) {
+            let key = name.lowercased()
+            guard let table, tables[key] == nil else {
+                others.insert(key)
+                return
+            }
+            tables[key] = table
+        }
+        var index = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            index += 1
+            let level = levels[levels.count - 1]
+            let isInList = level == .tables || (level == .outermost && isListing)
+            switch token {
+            case .symbol("("):
+                levels.append(isInList && isExpected ? .tables : .other)
+            case .symbol(")"):
+                guard levels.count > 1 else { return [:] }
+                levels.removeLast()
+                isExpected = false
+                // The name of a derived table, or behind the partitions of
+                // one that has a name of its own.
+                if levels[levels.count - 1] != .other, index < tokens.count, case .name(let alias) = tokens[index] {
+                    note(alias, nil)
+                    index += 1
+                }
+            case .symbol(","):
+                if isInList { isExpected = true }
+            case .symbol: break
+            case .name(let first):
+                guard isInList, isExpected else { continue }
+                isExpected = false
+                var parts = [first]
+                while index + 1 < tokens.count, tokens[index] == .symbol("."), case .name(let next) = tokens[index + 1] {
+                    parts.append(next)
+                    index += 2
+                }
+                let table = parts.count == 2 ? TableRef(database: parts[0], name: parts[1]) : nil
+                guard index < tokens.count else {
+                    note(parts[parts.count - 1], table)
+                    continue
+                }
+                switch tokens[index] {
+                case .name(let alias):
+                    note(alias, table)
+                    index += 1
+                // `PARTITION (…)` and `FOR SYSTEM_TIME …` stand before the name.
+                case .word("partition"), .word("for"): note(parts[parts.count - 1], nil)
+                default: note(parts[parts.count - 1], table)
+                }
+            case .word(let word):
+                switch word {
+                case "select" where level == .tables, "with" where level == .tables, "values" where level == .tables:
+                    levels[levels.count - 1] = .other
+                    isExpected = false
+                case "from" where level == .outermost && !(index > 1 && tokens[index - 2] == .word("distinct")):
+                    (isListing, isExpected) = (true, true)
+                case "union", "except", "intersect":
+                    if level == .outermost { return nil }
+                case "where", "group", "having", "order", "limit", "window", "procedure":
+                    if level == .outermost { (isListing, isExpected) = (false, false) }
+                case "join", "straight_join":
+                    if isInList { isExpected = true }
+                case "lateral": break
+                default:
+                    // `dual`, `json_table`, and in MariaDB a name of WITH.
+                    guard isInList, isExpected else { continue }
+                    isExpected = false
+                    note(word, nil)
+                }
+            }
+        }
+        guard levels.count == 1 else { return [:] }
+        return tables.filter { !others.contains($0.key) }
+    }
+
     private enum Expected { case nothing, table, commonTable }
 
     /// What is open between two parentheses.

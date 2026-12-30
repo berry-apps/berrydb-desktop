@@ -253,8 +253,15 @@ extension BerryStore {
 
     /// The stored rules of the current objects called `names`, or of all.
     public func schemaRules(profileID: UUID, names: [String]? = nil) throws -> [SchemaRulesRecord] {
+        try schemaRules(profileID: profileID, names: names, withOutdated: false)
+    }
+
+    /// `withOutdated` adds those of an object whose present version has not had
+    /// its rules read, which are of the version before.
+    package func schemaRules(profileID: UUID, names: [String]?, withOutdated: Bool) throws -> [SchemaRulesRecord] {
         try read { db in
-            var sql = "SELECT database, name, kind, rules FROM schema_object_rules WHERE profileID = ? AND NOT isOutdated"
+            var sql = "SELECT database, name, kind, rules FROM schema_object_rules WHERE profileID = ?"
+            if !withOutdated { sql += " AND NOT isOutdated" }
             var arguments: StatementArguments = [profileID]
             if let names {
                 // One parameter, whatever the number of names.

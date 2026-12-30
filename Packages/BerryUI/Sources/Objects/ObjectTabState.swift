@@ -17,6 +17,16 @@ struct ObjectReading<Value: Sendable>: Sendable {
 
     mutating func stop() { isReading = false }
 
+    /// Takes away what was read, which does not fit the rest of the page any
+    /// more.
+    mutating func clear() { (value, readAt, failure) = (nil, nil, nil) }
+
+    /// A part of the answer came, and the reading goes on.
+    mutating func add(_ value: Value, at date: Date) {
+        finish(value, at: date)
+        isReading = true
+    }
+
     mutating func finish(_ value: Value, at date: Date) {
         self.value = value
         readAt = date
@@ -110,6 +120,18 @@ public final class ObjectTabState {
 
     private(set) var detail = ObjectReading<TableDetail>()
     private(set) var keys = ObjectReading<ObjectKeys>()
+    /// Where the columns of a view come from. They belong to the columns that
+    /// are on the page.
+    private(set) var sources = ObjectReading<ObjectSources>()
+    /// Nothing is known about the sources on this engine.
+    private var hasNoSources = false
+    /// The columns were read again and the sources were not, since nobody
+    /// asked for them on a production connection.
+    private var leavesSourcesOut = false
+    /// Opening the page asks for the sources once.
+    @ObservationIgnored private var hasAskedForSources = false
+    /// What `sourceNotes` said before the sources were asked for again.
+    private var notesBefore: [ViewColumnText.Note] = []
     /// The comments of the columns, and the query of a view, with which the
     /// names of people are compared.
     private(set) var rules = ObjectReading<TableRules>()
@@ -118,6 +140,26 @@ public final class ObjectTabState {
     /// nothing is said about it.
     private(set) var history: ObjectHistory?
     private(set) var definition = ObjectReading<String>()
+    /// The column that the page was opened for, which is marked until the page
+    /// is opened for something else.
+    private(set) var soughtColumn: String?
+    /// Whether the page still has to bring that column into sight.
+    private var isSeekingColumn = false
+    /// What a function, procedure or trigger uses. Several where tables have
+    /// triggers of one name.
+    private(set) var routines = ObjectReading<[RoutineInfo]>()
+    /// The functions, procedures and triggers that use the table or view. Nil
+    /// until the store was asked, and where nothing is said about them.
+    private(set) var routinesUsing: StoredRoutines<TableRoutines>?
+    /// What is stored about a function, procedure or trigger itself. Nil as
+    /// above.
+    private(set) var recorded: StoredRoutines<RecordedRoutine>?
+    /// The trigger that was clicked, where other tables have one of its name.
+    private(set) var chosen: RoutineID?
+    /// What `RoutineWording.unexplainedChange(_:_:)` says of each.
+    private(set) var unexplainedChanges: [RoutineID: [String]] = [:]
+    /// Tells the last comparison from one that ends after it.
+    @ObservationIgnored private var comparisonNumber = 0
     /// Lines of `definition`, counted once for a text of any length.
     private(set) var lineCount = 0
     /// When the server was found not to list the object any more.
@@ -164,6 +206,9 @@ public final class ObjectTabState {
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let typedIn: @MainActor () -> ObjectIdentifier?
+    /// For how long other views are asked after the one of the page. Each has
+    /// the limit of a reading of its own besides.
+    @ObservationIgnored private let followLimit: Duration
     private let isTransactionOpen: @MainActor () -> Bool
     private let isProduction: @MainActor () -> Bool
     /// Nil where the rows cannot be counted.
@@ -179,7 +224,7 @@ public final class ObjectTabState {
         _ object: SchemaObject, at section: Section, driver: DriverID, database: String, reader: ObjectReader,
         names: AnnotationEditor? = nil, isTransactionOpen: @escaping @MainActor () -> Bool = { false },
         isProduction: @escaping @MainActor () -> Bool = { false }, newRowCount: (@MainActor (ObjectTabState) -> ReadingModel?)? = nil,
-        pasteboard: NSPasteboard = .general,
+        pasteboard: NSPasteboard = .general, followLimit: Duration = .seconds(10),
         now: @escaping @MainActor () -> Date = { Date() },
         typedIn: @escaping @MainActor () -> ObjectIdentifier? = { ObjectTabState.textWithKeyboardNow() }
     ) {
@@ -192,9 +237,10 @@ public final class ObjectTabState {
         self.isProduction = isProduction
         self.newRowCount = newRowCount
         self.pasteboard = pasteboard
+        self.followLimit = followLimit
         self.now = now
         self.typedIn = typedIn
-        self.section = object.kind.isRelational ? section : .definition
+        self.section = section
         if !readsNumbersItself { uncounted = .readsWholeTable }
         names?.structure = { [weak self] in
             guard let self, let detail = self.detail.value else { return nil }
@@ -203,22 +249,29 @@ public final class ObjectTabState {
         names?.say = { [weak self] text, isFailure in self?.say(text, isFailure: isFailure) }
     }
 
-    /// A routine or a trigger has no columns, keys or rows to show.
-    var hasOverview: Bool { object.kind.isRelational }
+    /// A function, procedure or trigger has no columns, keys or numbers. Its
+    /// overview says what it uses.
+    var hasRows: Bool { object.kind.isRelational }
+
+    /// The clicked one first, and the others as the server lists them.
+    var routinesInOrder: [RoutineInfo] {
+        let all = routines.value ?? []
+        return all.filter { $0.id == chosen } + all.filter { $0.id != chosen }
+    }
 
     var isGone: Bool { goneSince != nil }
 
     /// Whether the shown section has something to show.
     var hasContent: Bool {
         switch section {
-        case .overview: detail.value != nil
+        case .overview: hasRows ? detail.value != nil : routines.value != nil
         case .definition: definition.value != nil
         }
     }
 
     var isReading: Bool {
         switch section {
-        case .overview: detail.isReading || keys.isReading || rules.isReading || stats.isReading
+        case .overview: isReadingContent || keys.isReading || sources.isReading || rules.isReading || stats.isReading
         case .definition: definition.isReading
         }
     }
@@ -226,7 +279,7 @@ public final class ObjectTabState {
     /// Without its answer the shown section has nothing to show.
     var isReadingContent: Bool {
         switch section {
-        case .overview: detail.isReading
+        case .overview: hasRows ? detail.isReading : routines.isReading
         case .definition: definition.isReading
         }
     }
@@ -234,7 +287,7 @@ public final class ObjectTabState {
     /// Why the shown section could not be read the last time.
     var failure: QueryFailure? {
         switch section {
-        case .overview: detail.failure
+        case .overview: hasRows ? detail.failure : routines.failure
         case .definition: definition.failure
         }
     }
@@ -254,7 +307,7 @@ public final class ObjectTabState {
     var readAt: Date? {
         switch section {
         case .overview:
-            let times: [Date?] = [detail.readAt, keys.readAt]
+            let times: [Date?] = [detail.readAt, keys.readAt, routines.readAt]
             return times.compactMap(\.self).min()
         case .definition:
             return definition.readAt
@@ -263,6 +316,13 @@ public final class ObjectTabState {
 
     /// The engine has foreign keys, and the object can have them.
     var hasForeignKeys: Bool { object.kind == .table && WorkspaceViewModel.hasDiagrams(driver) }
+
+    /// The columns of a view have no key and come from somewhere.
+    var hasSources: Bool { object.kind == .view }
+
+    /// Whether the columns have a place for them, also while there is nothing
+    /// in it yet.
+    var showsSources: Bool { hasSources && !hasNoSources && ViewColumnText.canTell(driver) }
 
     private var readsRules: Bool { names != nil || ObjectText.hasComments(driver) }
 
@@ -278,7 +338,7 @@ public final class ObjectTabState {
     }
 
     /// Whether the rows can be counted on request.
-    var canCountRows: Bool { newRowCount != nil && hasOverview }
+    var canCountRows: Bool { newRowCount != nil && hasRows }
 
     /// Why the shown section is not read while a transaction is open.
     var waiting: Waiting? { waits[section] }
@@ -300,6 +360,38 @@ public final class ObjectTabState {
     /// Those that came with the last reading: a name must not be compared
     /// with a comment of an earlier one.
     private var currentRules: TableRules? { rules.failure == nil ? rules.value : nil }
+
+    func source(ofColumn name: String) -> String? {
+        sources.value.flatMap { ViewColumnText.source(of: name, in: $0, besides: object) }
+    }
+
+    /// The table or view that the source of a column is in. Nil also for one
+    /// in another database, which this connection has no page for.
+    func sourceTable(ofColumn name: String) -> TableRef? {
+        guard let table = sources.value?.paths[name]?.steps.last?.table, table.catalog == nil else { return nil }
+        return table
+    }
+
+    var sourceNotes: [ViewColumnText.Note] {
+        if let failure = sources.failure { return [ViewColumnText.notRead(failure.message)] }
+        if let found = sources.value { return notes(on: found) }
+        guard showsSources, detail.value != nil, !sources.isReading, !leavesSourcesOut, let waiting else { return [] }
+        return [ViewColumnText.notRead(ObjectText.reason(for: waiting, keepsContent: false))]
+    }
+
+    private func notes(on found: ObjectSources) -> [ViewColumnText.Note] {
+        ViewColumnText.notes(on: found, driver, besides: object, isComplete: found.end != nil || !sources.isReading)
+    }
+
+    /// Notes of the reading before, for which the page keeps an empty place
+    /// until the new ones are known, so that the list does not move up and
+    /// down again. They say nothing about the new columns.
+    var notesInPlace: [ViewColumnText.Note] {
+        sources.isReading ? Array(notesBefore.dropFirst(sourceNotes.count)) : []
+    }
+
+    /// Whether a click has to ask for the sources of the columns.
+    var offersSources: Bool { showsSources && leavesSourcesOut && sources.value == nil && detail.value != nil && !sources.isReading }
 
     enum CommentReading: Equatable {
         case text(String)
@@ -347,15 +439,51 @@ public final class ObjectTabState {
         return notGiven
     }
 
+    // MARK: The column it was opened for
+
+    /// Where the page has to go.
+    struct ColumnGoal: Equatable {
+        /// Among the columns on the page.
+        let place: Int
+        /// False while the comments, or the sources of a view, are still to
+        /// come. Both take room above the column and can push it out of sight.
+        let isSettled: Bool
+    }
+
+    /// Nil without a column to go to, and until it is on the page.
+    var columnGoal: ColumnGoal? {
+        guard isSeekingColumn, let place = detail.value?.columns.firstIndex(where: { $0.name == soughtColumn }) else { return nil }
+        return ColumnGoal(place: place, isSettled: !(detail.isReading || rules.isReading || sources.isReading))
+    }
+
+    /// Call it before the section is shown, whose reading says whether the
+    /// column is still there. Nil takes the mark away.
+    func seek(column: String?) {
+        soughtColumn = column
+        isSeekingColumn = column != nil
+    }
+
+    /// The column is in sight, or the person has turned to another part of the
+    /// page.
+    ///
+    /// Each key and letter calls it, and a value that is set draws the page
+    /// again even when it is the same.
+    func endSeeking() { if isSeekingColumn { isSeekingColumn = false } }
+
     // MARK: Reading
+
+    /// Puts a routine first on the page. Nil, from a list that does not say
+    /// which one is meant, leaves the page as it is.
+    func choose(_ routine: RoutineID?) {
+        if let routine { chosen = routine }
+    }
 
     /// Shows a section with what the server says now.
     func show(_ section: Section) {
-        let wanted = hasOverview ? section : .definition
         // Through `section` it would be read twice.
-        let isShown = self.section == wanted
-        if !isShown { self.section = wanted }
-        if wanted == .definition {
+        let isShown = self.section == section
+        if !isShown { self.section = section }
+        if section == .definition {
             wantsFocus = true
             textWithKeyboard = typedIn()
         }
@@ -380,19 +508,22 @@ public final class ObjectTabState {
         // The rows are not counted again for a change of the structure, nor
         // is a count begun again that took too long.
         let isCountSettled = stats.value != nil || uncounted == .tookTooLong
-        start(.apart, withStats: !isOutdated || !isCountSettled || !ObjectText.countsRows(driver))
+        start(
+            .apart, withStats: !isOutdated || !isCountSettled || !ObjectText.countsRows(driver),
+            withSources: !hasAskedForSources || !isProduction() || !ViewColumnText.canTell(driver)
+        )
     }
 
     /// Reads the shown section again, because somebody asked for it. What it
     /// shows stays until then. While the tab waits for a transaction it is
     /// read on the connection of that one, which sees what it changed.
-    func read() { start(accessWhenAsked, withStats: true) }
+    func read() { start(accessWhenAsked, withStats: true, withSources: true) }
 
     private var accessWhenAsked: ObjectReader.Access {
         waiting != nil && isTransactionOpen() ? .inTransaction : .apart
     }
 
-    private func start(_ access: ObjectReader.Access, withStats: Bool) {
+    private func start(_ access: ObjectReader.Access, withStats: Bool, withSources: Bool) {
         let section = section, withStats = withStats && readsStats && readsNumbersItself
         outdated.remove(section)
         // Noted before the answer: the transaction can end while the server
@@ -402,14 +533,22 @@ public final class ObjectTabState {
         } else {
             readBesideTransaction.remove(section)
         }
+        // Of a reading that is interrupted here, those before it still count.
+        if !sources.isReading { notesBefore = sourceNotes }
         stopReading(section, withStats: withStats)
         said.clear()
         // It can have been marked as production since the page was opened.
         if !readsNumbersItself, stats.value == nil, uncounted == nil { uncounted = .readsWholeTable }
         switch section {
+        case .overview where !hasRows:
+            routines.begin()
         case .overview:
             detail.begin()
             if hasForeignKeys { keys.begin() }
+            if hasSources {
+                leavesSourcesOut = !withSources
+                if withSources { sources.begin() }
+            }
             if readsRules { rules.begin() }
             if withStats { stats.begin() }
         case .definition:
@@ -418,6 +557,7 @@ public final class ObjectTabState {
         readings[section] = Task { [weak self] in
             guard let self else { return }
             switch section {
+            case .overview where !self.hasRows: await self.readRoutine(access)
             case .overview: await self.readOverview(access, withStats: withStats)
             case .definition: await self.readDefinition(access)
             }
@@ -490,8 +630,10 @@ public final class ObjectTabState {
     private func markStopped(_ section: Section, withStats: Bool) {
         switch section {
         case .overview:
+            routines.stop()
             detail.stop()
             keys.stop()
+            sources.stop()
             rules.stop()
             guard withStats else { return }
             numbers?.cancel()
@@ -522,7 +664,9 @@ public final class ObjectTabState {
             // Those of this tab may not be stored.
             if let known { counted = CountedRows.latest(known + counted, now: now()) }
             noteRead(.overview, access)
+            sources.clear()
             detail.finish(found, at: now())
+            if let soughtColumn, !found.columns.contains(where: { $0.name == soughtColumn }) { seek(column: nil) }
         case .failure(let failure):
             if await noteIfGone(.overview, access) { return }
             guard !Task.isCancelled else { return }
@@ -555,9 +699,9 @@ public final class ObjectTabState {
         if withStats, !countsRows {
             readNumbers(access)
             await numbers?.value
-            // Not while the comments are not wanted any more: without a
+            // Not while the rest is not wanted any more: without a
             // connection, or when the person ended the wait for it.
-            guard !Task.isCancelled, rules.isReading else { return }
+            guard !Task.isCancelled, rules.isReading || sources.isReading else { return }
         }
         if readsRules {
             let told = await Self.outcome { try await reader.rules(ref, access) }
@@ -570,11 +714,65 @@ public final class ObjectTabState {
                 noteUnseen(.overview, access)
             case .stopped(let failure):
                 rules.fail(failure)
+                if sources.isReading { sources.fail(failure) }
                 return markStopped(.overview, withStats: withStats)
             case .refused: return wait(.noConnection, in: .overview)
             }
         }
         if withStats, countsRows { readNumbers(access) }
+        // The last, since views that read many others take the longest.
+        if sources.isReading { await readSources(access) }
+    }
+
+    /// Shows the sources of the page's own view as soon as they are known, and
+    /// makes their paths longer with each other view that answers. One that
+    /// does not takes nothing away.
+    private func readSources(_ access: ObjectReader.Access) async {
+        let reader = reader, object = object
+        hasAskedForSources = true
+        let told = await Self.outcome { try await reader.sources(object, false, access) }
+        guard !Task.isCancelled else { return }
+        let own: ViewColumns
+        switch told {
+        case .success(let columns?): own = columns
+        case .success(nil):
+            hasNoSources = true
+            return sources.stop()
+        case .failure(let failure):
+            sources.fail(failure)
+            return noteUnseen(.overview, access)
+        case .stopped(let failure): return sources.fail(failure)
+        case .refused(.noConnectionOfItsOwn):
+            return sources.fail(QueryFailure(message: ViewColumnText.noConnectionOfItsOwn))
+        case .refused:
+            // Nothing was sent, so the page still has its question.
+            hasAskedForSources = false
+            return wait(.noConnection, in: .overview)
+        }
+        let kinds = await reader.listed(object)
+        guard !Task.isCancelled else { return }
+        var paths = ViewColumnPaths(of: TableRef(database: object.database, name: object.name), own, kinds: kinds)
+        sources.add(ObjectSources(paths), at: now())
+        let deadline = ContinuousClock.now + followLimit
+        var end: ObjectSources.End?
+        // The connection can be labelled Production while a view is asked.
+        while end == nil, !isProduction(), let next = paths.next, ContinuousClock.now < deadline {
+            let other = SchemaObject(kind: .view, name: next.name, database: next.database, catalog: object.catalog)
+            let told = await Self.outcome { try await reader.sources(other, true, access) }
+            guard !Task.isCancelled else { return }
+            switch told {
+            case .success(let columns):
+                paths.add(columns ?? ViewColumns(gap: .notSupported))
+                sources.add(ObjectSources(paths), at: now())
+            // The next one would most likely wait as long.
+            case .failure(let failure), .stopped(let failure): end = .failed(next, reason: failure.message)
+            case .refused(.noConnectionOfItsOwn): end = .failed(next, reason: ViewColumnText.noConnectionOfItsOwn)
+            case .refused: end = .done
+            }
+        }
+        // Without a view that is left to ask, the label holds nothing back.
+        let last = end ?? (paths.next != nil && isProduction() ? .production : .done)
+        sources.finish(ObjectSources(paths, end: last), at: now())
     }
 
     private func readNumbers(_ access: ObjectReader.Access) {
@@ -604,6 +802,7 @@ public final class ObjectTabState {
             case .stopped(let failure):
                 self.stats.fail(failure)
                 if self.rules.isReading { self.rules.fail(failure) }
+                if self.sources.isReading { self.sources.fail(failure) }
             case .refused(.transactionIsOpen):
                 self.wait(.noConnection, in: .overview)
             case .refused(let refusal):
@@ -616,6 +815,59 @@ public final class ObjectTabState {
     private func notePassed(_ count: Int64, isComplete: Bool, inCount number: Int) {
         guard number == countNumber, count > 0 || isComplete else { return }
         passedRows = PassedRows(count: count, isComplete: isComplete, readAt: now())
+    }
+
+    /// What the server says of a function, procedure or trigger. What the store
+    /// has beside it comes from `readStored()`.
+    private func readRoutine(_ access: ObjectReader.Access) async {
+        let reader = reader, object = object
+        let told = await Self.outcome { try await reader.routine(object, access) }
+        guard !Task.isCancelled else { return }
+        switch told {
+        case .success(let found):
+            if found.isEmpty, await noteIfGone(.overview, access) { return }
+            guard !Task.isCancelled else { return }
+            noteRead(.overview, access)
+            routines.finish(found, at: now())
+            await findUnexplainedChanges()
+        case .failure(let failure):
+            if await noteIfGone(.overview, access) { return }
+            guard !Task.isCancelled else { return }
+            fail(.overview, failure, access)
+            noteUnseen(.overview, access)
+        case .stopped(let failure):
+            fail(.overview, failure, access)
+        case .refused:
+            wait(.noConnection, in: .overview)
+        }
+    }
+
+    /// Reads what BerryDB has stored about functions, procedures and triggers.
+    /// Apart from the other readings, which never wait for it.
+    func readStored() async {
+        let reader = reader, object = object
+        if hasRows {
+            let found = await reader.routinesUsing(object)
+            guard !Task.isCancelled else { return }
+            routinesUsing = found
+        } else {
+            let found = await reader.recorded(object)
+            guard !Task.isCancelled else { return }
+            recorded = found
+            await findUnexplainedChanges()
+        }
+    }
+
+    /// The server and the store answer in either order. Texts are compared for
+    /// it, so not on the main actor.
+    private func findUnexplainedChanges() async {
+        comparisonNumber += 1
+        let number = comparisonNumber, routines = routines.value ?? [], recorded = recorded?.value
+        let found = try? await offMainActor {
+            Dictionary(routines.map { ($0.id, RoutineWording.unexplainedChange($0, recorded)) }, uniquingKeysWith: { first, _ in first })
+        }
+        guard let found, number == comparisonNumber else { return }
+        unexplainedChanges = found
     }
 
     private func readDefinition(_ access: ObjectReader.Access) async {
@@ -658,6 +910,7 @@ public final class ObjectTabState {
     private func fail(_ section: Section, _ failure: QueryFailure, _ access: ObjectReader.Access) {
         if access == .inTransaction { failedInTransaction.insert(section) } else { failedInTransaction.remove(section) }
         switch section {
+        case .overview where !hasRows: routines.fail(failure)
         case .overview: detail.fail(failure)
         case .definition: definition.fail(failure)
         }
@@ -710,6 +963,10 @@ public final class ObjectTabState {
             return .stopped(QueryFailure(DriverError.cancelled))
         } catch let refusal as ObjectReader.Refusal {
             return .refused(refusal)
+        } catch DriverError.cancelled {
+            // The reader says with a refusal that a person ended the wait. So
+            // this is a statement that took too long and was ended for it.
+            return .failure(QueryFailure(message: L("The server did not answer in time.")))
         } catch let error as CancellationError {
             return .failure(QueryFailure(message: DiagramText.reason(for: error)))
         } catch {

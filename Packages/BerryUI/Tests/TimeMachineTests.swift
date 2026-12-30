@@ -1,4 +1,5 @@
 import BerryCore
+import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryGraph
@@ -64,6 +65,8 @@ struct TimeMachineTests {
             COMMIT;
             """, on: session)
         try await harvest(vm, profile)
+        // Asked before the list is another one.
+        #expect(vm.listedObjects(named: "import_run").count == 1 && vm.listedObjects(named: "customer_names").isEmpty)
 
         try await exec("""
             BEGIN;
@@ -142,6 +145,80 @@ struct TimeMachineTests {
         #expect(vm.listedObject(groups[1].id)?.kind == .view)
         vm.disconnect()
         #expect(vm.timelineObject == nil)
+    }
+
+    /// A trigger is no part of its table, so nothing of a table changes with
+    /// it.
+    @Test func aChangeOfARoutineAloneIsAMark() async throws {
+        func trigger(_ total: Int) -> String {
+            """
+            CREATE TRIGGER log_insert AFTER INSERT ON orders
+            BEGIN
+              UPDATE orders SET total = \(total) WHERE id = NEW.id;
+            END;
+            """
+        }
+        let profile = ConnectionProfile(driverID: "sqlite", name: "triggers", filePath: makeSQLiteDB())
+        let made = try await SQLiteDriver().connect(ConnectionConfig(driver: .sqlite, name: profile.name, filePath: profile.filePath))
+        for try await _ in made.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER);" + trigger(1)) {}
+        await made.close()
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        // Routines are kept for a saved connection alone.
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.connect(profile: profile)
+        try await harvest(vm, profile)
+        vm.readRoutines(.asked)
+        await vm.untilRoutinesAreRead()
+
+        try await exec("DROP TRIGGER log_insert;" + trigger(2), on: try #require(vm.session))
+        try await harvest(vm, profile)
+        vm.readRoutines(.asked)
+        await vm.untilRoutinesAreRead()
+        let marks = try await vm.timelineSnapshots()
+        try #require(marks.count == 2)
+        // The first list of the triggers is no change.
+        #expect(marks.map(\.routineCount) == [1, 0] && marks[0].itemCount == 0)
+
+        let id = try #require(marks[0].id), history = vm.routineHistory
+        let rows = try await history.rows(id, nil)
+        #expect(rows.map(\.kind) == [.changed])
+        let row = try #require(rows.first)
+        #expect(row.routine.name == "log_insert" && row.attributes.isEmpty)
+        guard case .compared(let comparison, isSpacingAlone: false) = try await history.text(row) else {
+            Issue.record("the texts were not compared")
+            return
+        }
+        #expect(comparison.after.filter { $0.isDifferent }.map(\.text) == ["  UPDATE orders SET total = 2 WHERE id = NEW.id;\n"])
+        #expect(try await history.recorded() == [row.routine])
+        #expect(try await history.marks(row.routine).map(\.id) == [id])
+        #expect(marks.filter { $0.isAfterMove }.isEmpty)
+        #expect(history.setting == RoutineHistory.Setting(driver: .sqlite, keepsTexts: true))
+        #expect(try await history.gap(row.routine) == nil)
+        // A trigger that is not in the list of the sidebar leads to its table.
+        #expect(vm.openingRoutine(row.routine) != nil)
+        // The sidebar names a trigger without its table.
+        let listed = SchemaObject(kind: .trigger, name: "log_insert", database: row.routine.database)
+        await vm.showRoutineHistory(of: listed)
+        #expect(vm.routineOfHistory == row.routine && vm.activeTab?.id == "tool:timeline")
+        await vm.showRoutineHistory(of: SchemaObject(kind: .trigger, name: "other"))
+        #expect(vm.routineOfHistory?.name == "other")
+
+        // Its page leads there too, and knows which one was clicked.
+        let elsewhere = RoutineID(kind: .trigger, name: "log_insert", database: row.routine.database, table: TableRef(database: nil, name: "bills"))
+        vm.openRoutine(elsewhere)
+        guard case .object(let page)? = vm.activeTab else {
+            Issue.record("no page opened")
+            return
+        }
+        await vm.showRoutineHistory(of: page.object)
+        #expect(vm.routineOfHistory == elsewhere && vm.canHaveHistory(page.object))
+        vm.openRoutine(row.routine)
+        vm.perform(.showHistory(elsewhere), on: page)
+        #expect(vm.routineOfHistory == elsewhere && vm.activeTab?.id == "tool:timeline")
+        await vm.showRoutineHistory(of: page.object)
+        #expect(vm.routineOfHistory == row.routine)
+        vm.disconnect()
+        #expect(try await vm.routineHistory.rows(id, nil).isEmpty)
     }
 
     @Test func noSnapshotsWithoutHarvest() async throws {

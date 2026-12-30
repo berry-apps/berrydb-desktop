@@ -45,6 +45,9 @@ public struct ColumnDependent: Sendable, Hashable {
     /// False for a constraint that goes together with all its columns: no
     /// value is left that it could refuse.
     public var losesRule = true
+    /// The function, procedure or trigger it is. Nil for all else, and where
+    /// the server does not tell.
+    public var routine: RoutineID?
 
     public init(
         column: String, kind: Kind, name: String, outcome: Outcome? = nil, isCertain: Bool = true, columns: [String]? = nil,

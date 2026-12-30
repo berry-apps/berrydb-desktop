@@ -59,8 +59,9 @@ extension MySQLIntrospector: CatalogFactsReading {
     }
 }
 
-/// What the account was granted itself. A right that comes from a role is not
-/// among them, and then it cannot be told what the account sees.
+/// What the account was granted itself, when `ownRights(version:)` made it. A
+/// right that comes from a role is not among them, and then it cannot be told
+/// what the account sees. `readGrant(_:)` adds those of the active roles too.
 ///
 /// MySQL lists a table to every account with a right to it, and from 8.0 on
 /// its constraints as well: SELECT on the whole schema is enough
@@ -78,6 +79,9 @@ struct MySQLAccountRights {
     /// (https://dev.mysql.com/doc/refman/8.4/en/partial-revokes.html).
     var hasPartialRevokes = false
     var isFreeOfDenies = true
+    /// By database, what is taken back there from `global`. Only
+    /// `readGrant(_:)` fills it.
+    var revoked: [String: Set<String>] = [:]
 
     init(version: String) { self.version = MySQLVersion(version) }
 
@@ -108,6 +112,50 @@ struct MySQLAccountRights {
         }
         return isEnough(global) || isCovered(name, by: isEnough)
     }
+
+    /// Whether the account has one of `onServer` everywhere, or in each of
+    /// `names` that or one of `onDatabase`.
+    ///
+    /// - Parameter names: nil for every schema of the server.
+    func hasAny(of onServer: Set<String>, orOf onDatabase: Set<String>, in names: [String]?) -> Bool {
+        guard let names else { return !global.subtracting(revoked.values.joined()).isDisjoint(with: onServer) }
+        return names.allSatisfy { name in
+            !global.subtracting(revoked[name] ?? []).isDisjoint(with: onServer)
+                || isCovered(name, by: { !$0.isDisjoint(with: onDatabase) })
+        }
+    }
+
+    /// Adds a line of SHOW GRANTS. One for a table, a routine or a role
+    /// changes nothing here. A REVOKE stands there for a privilege on the
+    /// server that does not hold in one database (observed on MySQL 8.4.13).
+    /// One that is not understood takes everything back.
+    mutating func readGrant(_ line: String) {
+        let tokens = CatalogToken.all(in: line)
+        guard let first = tokens.first, first.isWord("GRANT") || first.isWord("REVOKE") else { return }
+        let isRevoke = first.isWord("REVOKE")
+        if isRevoke { hasPartialRevokes = true }
+        guard let on = tokens.firstIndex(where: { $0.isWord("ON") }), tokens.count > on + 3,
+              tokens[on + 2].text == ".", tokens[on + 3].text == "*" else {
+            if isRevoke { global = [] }
+            return
+        }
+        var privileges = Set(tokens[1..<on].split { $0.text == "," }.map { words in
+            words.map { $0.text.uppercased() }.joined(separator: " ")
+        })
+        if privileges.contains("ALL PRIVILEGES") { privileges.formUnion(Self.all) }
+        let isServer = tokens[on + 1].text == "*", name = tokens[on + 1].name
+        switch (isRevoke, isServer) {
+        case (false, true): global.formUnion(privileges)
+        case (false, false): schemas[name, default: []].formUnion(privileges)
+        case (true, true): global = []
+        case (true, false): revoked[name, default: []].formUnion(privileges)
+        }
+    }
+
+    /// Of ALL PRIVILEGES, those that are asked for here.
+    private static let all = others.union([
+        "SELECT", "EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE", "SHOW_ROUTINE", "SHOW CREATE ROUTINE",
+    ])
 
     /// Of several patterns that fit, the server takes one. Which one is not
     /// worked out here: each that can fit has to be enough.

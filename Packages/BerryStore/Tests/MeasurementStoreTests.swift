@@ -195,7 +195,7 @@ struct MeasurementStoreTests {
         do {
             let queue = try DatabaseQueue(path: path, configuration: BerryStoreMigrationRecoveryTests.configuration)
             try BerryStore.migrator.migrate(queue, upTo: "v251-schema-health")
-            try BerryStore(dbQueue: queue).save(connection())
+            try queue.write { try connection().insertKnownColumns($0) }
         }
         do {
             let store = try BerryStore(path: path)

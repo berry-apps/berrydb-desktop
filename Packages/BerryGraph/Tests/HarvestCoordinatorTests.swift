@@ -711,7 +711,62 @@ struct HarvestCoordinatorTests {
         #expect(fake.calls.filter { $0.name == "summaries" }.count == 2)
         // The follow-up starts only after the first pass wrote every
         // definition, so it reads none: the two passes never overlapped.
-        #expect(fake.calls.map(\.name) == ["token", "summaries", "relations", "details", "token", "summaries", "relations"])
+        #expect(fake.calls.map(\.name) == ["token", "relations", "summaries", "details", "token", "relations", "summaries"])
+    }
+
+    /// To `t0`.
+    private func key(of table: String) -> ForeignKeyRelation {
+        ForeignKeyRelation(
+            source: TableRef(database: "shop", name: table), column: "parent_id", target: TableRef(database: "shop", name: "t0"),
+            referencedColumn: "id", constraintName: "\(table)_parent"
+        )
+    }
+
+    /// The key of a partition has the keys read twice in each pass, and the
+    /// second time there is a table that the listing does not have.
+    @Test func theKeyOfATableCreatedDuringTheListingComesWithItsTable() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 1)
+        fake.relations = [key(of: "part")]
+        let created = SchemaObjectSummary(ref: TableRef(database: "shop", name: "new"), kind: .table, fingerprint: "fp")
+        let all = fake.relations + [key(of: "new")]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        fake.onCall = { [weak fake] name, nth in
+            guard let fake, name == "relations", nth == 4 else { return }
+            fake.summaries.append(created)
+            fake.relations = all
+        }
+
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("a change"); return }
+        #expect(try store.currentSchemaRelations(profileID: profile).map(\.srcName) == ["part"])
+        _ = await coordinator.request(.userAction, for: profile)
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.added) == [1, 1] && marks.map(\.relationsAdded) == [1, 1])
+    }
+
+    /// The keys are read before the tables. A table dropped in between goes
+    /// with its keys in one change, and the key of a table that is never
+    /// listed, as of a partition on PostgreSQL, stays.
+    @Test func aTableDroppedDuringTheListingGoesWithItsKeys() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 3)
+        fake.relations = [key(of: "part"), key(of: "t1")]
+        let kept = [key(of: "part")]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        fake.onCall = { [weak fake] name, nth in
+            if name == "summaries", nth == 2 {
+                fake?.summaries.removeAll { $0.ref.name == "t1" }
+                fake?.relations = kept
+            }
+        }
+
+        _ = await coordinator.request(.userAction, for: profile)
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("a second change"); return }
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.removed) == [1, 0] && marks.map(\.relationsRemoved) == [1, 0])
+        #expect(try store.currentSchemaRelations(profileID: profile).map(\.srcName) == ["part"])
     }
 
     /// The connection was edited and opened anew while a pass still ran.
@@ -932,6 +987,9 @@ struct HarvestCoordinatorTests {
         #expect(try await code(introspector: { _ in refused }) == .failed(.permissionDenied))
         #expect(try await code(introspector: { _ in throw denied }) == .failed(.permissionDenied))
         #expect(try await code(introspector: { _ in lost }) == .failed(.connectionFailed))
+        // A reading that stores nothing has the same codes.
+        #expect(HarvestErrorCode(denied) == .permissionDenied)
+        #expect(HarvestErrorCode(DriverError.connectionFailed("connect timed out")) == .timeout)
 
         let httpTimeout = ScriptedIntrospector()
         httpTimeout.tokenError = URLError(.timedOut)

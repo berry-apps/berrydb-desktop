@@ -71,6 +71,93 @@ struct SchemaChangeGroup: Identifiable, Equatable, Sendable {
     var rows: [SchemaChangeRow] = []
 }
 
+/// What one recorded change did to a function, procedure or trigger. It stands
+/// beside the tables and views of the change and not among their rows: a
+/// trigger can be of a table that did not change.
+struct RoutineChangeRow: Identifiable, Equatable, Sendable {
+    /// One side of the change. Its masked text is read only when the row is
+    /// looked at, since a change can hold thousands.
+    struct Version: Equatable, Sendable {
+        let id: Int64
+        /// Why there is no text of it, or not the one of the last reading.
+        let gap: RoutineGap?
+    }
+
+    /// What a trigger does now, where that is told in a line of its own.
+    enum Switch: Equatable, Sendable {
+        case turnedOff, turnedOn
+        /// It is new in the list and does not run.
+        case isOff
+    }
+
+    let routine: RoutineID
+    let kind: RoutineChange.Kind
+    /// The facts beside the text that differ.
+    let attributes: [SchemaChangeRow.Attribute]
+    let turned: Switch?
+    /// Nil for one that was not there, and when that version is deleted.
+    let before: Version?
+    let after: Version?
+    /// The start of the reading that found it.
+    let foundAt: Date?
+
+    /// Whether only the version before is left.
+    var isGone: Bool { kind == .removed || kind == .noLongerListed }
+
+    /// Whether the card shows a text. One that was added has its text on its
+    /// page.
+    var showsText: Bool { kind == .changed || isGone }
+
+    /// One change can remove a routine and add it again.
+    var id: [Int64] { [before, after].compactMap { $0?.id } }
+
+    init(_ change: RoutineChange) {
+        routine = change.id
+        kind = change.kind
+        before = change.before.map { Version(id: $0.id, gap: $0.entry.gap) }
+        after = change.after.map { Version(id: $0.id, gap: $0.entry.gap) }
+        foundAt = change.after?.firstSeen ?? change.before?.removedAt
+        let old = change.before?.entry, new = change.after?.entry
+        switch (old?.facts.isDisabled, new?.facts.isDisabled) {
+        case (false?, true?): turned = .turnedOff
+        case (true?, false?): turned = .turnedOn
+        case (_, true?) where change.kind == .added || change.kind == .nowListed: turned = .isOff
+        default: turned = nil
+        }
+        // Facts that a later version of the app stored read as empty here,
+        // which is no difference.
+        if let old, let new, old.gap != .unknown, new.gap != .unknown {
+            // `turned` tells it where both sides are known.
+            let hasState = (old.facts.isDisabled == nil) != (new.facts.isDisabled == nil)
+            attributes = zip(Self.facts(of: old, hasState: hasState), Self.facts(of: new, hasState: hasState)).compactMap { before, after in
+                guard before.value != after.value else { return nil }
+                return SchemaChangeRow.Attribute(name: .rule(before.name), before: before.value, after: after.value)
+            }
+        } else {
+            attributes = []
+        }
+    }
+
+    /// The names are those that `SchemaChangeText.ruleName(_:)` knows.
+    private static func facts(of entry: RoutineEntry, hasState: Bool) -> [(name: String, value: SchemaChangeRow.Attribute.Value)] {
+        func text(_ text: String?) -> SchemaChangeRow.Attribute.Value { text.map { .text($0) } ?? .none }
+        let facts = entry.facts
+        return [
+            ("signature", text(facts.signature)), ("language", text(facts.language)),
+            ("runs_as", text(facts.runsAs.map(RoutineWording.account))),
+            ("runs_at", text(RoutineWording.times(facts))),
+            ("settings", text(facts.settings.isEmpty ? nil : facts.settings.joined(separator: ", "))),
+            ("state", hasState ? text(facts.isDisabled.map { $0 ? L("Turned off") : L("Turned on") }) : .none),
+        ]
+    }
+}
+
+/// A setting can be a password that the mask did not find.
+extension RoutineChangeRow: CustomStringConvertible, CustomReflectable {
+    var description: String { "RoutineChangeRow(\(id))" }
+    var customMirror: Mirror { Mirror(self, children: []) }
+}
+
 /// The entries of one recorded change, grouped by the object they belong to,
 /// in the order the objects first appear. Entries arrive a page at a time, and
 /// the foreign keys of a change follow all of its objects, so a later page can
@@ -273,8 +360,11 @@ extension SchemaObjectKey {
 extension SchemaChangeRecord {
     /// Whether the record can be what the first check of a connection found:
     /// it only added. The oldest such record is shown as the first record,
-    /// not as a change that added every table.
-    var addsOnly: Bool { changed == 0 && removed == 0 && relationsRemoved == 0 && rulesChanged == 0 }
+    /// not as a change that added every table. One of routines alone is none:
+    /// it comes after a check that found nothing in the tables.
+    var addsOnly: Bool {
+        changed == 0 && removed == 0 && relationsRemoved == 0 && rulesChanged == 0 && (itemCount > 0 || routineCount == 0)
+    }
 }
 
 /// The words of the schema history. Each line says in words whether a thing
@@ -402,6 +492,12 @@ enum SchemaChangeText {
         case "foreign_keys": L("Foreign keys")
         case "checks": L("Checks")
         case "referenced_table": L("Refers to")
+        case "signature": L("Parameters")
+        case "language": L("Language")
+        case "runs_as": RoutineWording.runsAs
+        case "runs_at": RoutineWording.runsOn
+        case "settings": L("Own settings")
+        case "state": L("State")
         default: name.replacingOccurrences(of: "_", with: " ")
         }
     }
@@ -411,9 +507,9 @@ enum SchemaChangeText {
 
     static func value(_ value: SchemaChangeRow.Attribute.Value, of name: SchemaChangeRow.Attribute.Name? = nil) -> String {
         switch value {
-        // A server that does not say it leaves both facts out. "None" beside
+        // A server that does not say it leaves the fact out. "None" beside
         // "no" would read as the same.
-        case .none where name == .rule("validated") || name == .rule("enforced"): L("not known")
+        case .none where name.map(isUnknownWhenLeftOut) == true: L("not known")
         case let .text(text): text
         case let .flag(flag): flag ? L("yes") : L("no")
         case .none: L("none")
@@ -421,28 +517,41 @@ enum SchemaChangeText {
         }
     }
 
+    private static func isUnknownWhenLeftOut(_ name: SchemaChangeRow.Attribute.Name) -> Bool {
+        guard case .rule(let name) = name else { return false }
+        return ["validated", "enforced", "signature", "language", "runs_as", "runs_at", "state"].contains(name)
+    }
+
     /// The whole row as one sentence, with each old and new value.
     static func spoken(_ row: SchemaChangeRow) -> String {
         var parts = [[caption(of: row), name(of: row)].compactMap { $0 }.joined(separator: ": ")]
-        parts += row.attributes.map { attribute in
-            let name = Self.name(of: attribute.name)
-            let before = Self.before(attribute)
-            let after = Self.after(attribute)
-            return L("\(name): was \(before), now \(after)")
-        }
+        parts += row.attributes.map(spoken)
         return parts.joined(separator: ". ")
+    }
+
+    static func spoken(_ attribute: SchemaChangeRow.Attribute) -> String {
+        let name = Self.name(of: attribute.name)
+        let before = Self.before(attribute)
+        let after = Self.after(attribute)
+        return L("\(name): was \(before), now \(after)")
     }
 
     /// What a recorded change counted, without what it has none of. The first
     /// record of a connection counts what was there, since nothing of it was
     /// added then.
     static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
-        if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
+        // The routines are read after the first check, so what happened to them
+        // is a change also there.
+        if isFirstRecord {
+            var parts = [L("First recorded check: \(mark.added) objects")]
+            if mark.routineCount > 0 { parts.append(routines(of: mark)) }
+            return parts.joined(separator: " · ")
+        }
         var changes: [String] = []
         if mark.added > 0 { changes.append(L("\(mark.added) added")) }
         if mark.changed > 0 { changes.append(L("\(mark.changed) changed")) }
         if mark.removed > 0 { changes.append(L("\(mark.removed) removed")) }
-        let text = joined(changes, keysOf: mark)
+        let text = joined(changes, othersOf: mark)
         // The counts are written at the end of a check. One that the app did
         // not live to finish has none.
         return text.isEmpty ? L("Changes not counted") : text
@@ -452,14 +561,22 @@ enum SchemaChangeText {
     static func summary(of mark: SchemaChangeRecord, only object: SchemaObjectKey) -> String {
         let kinds: [(Int, SchemaChangeKind)] = [(mark.added, .added), (mark.changed, .changed), (mark.removed, .removed)]
         let changes = kinds.filter { $0.0 > 0 }.map { caption(of: SchemaChangeGroup(id: object, change: $0.1)) }
-        return joined(changes, keysOf: mark)
+        return joined(changes, othersOf: mark)
     }
 
-    private static func joined(_ changes: [String], keysOf mark: SchemaChangeRecord) -> String {
+    /// `changes` and what else `mark` counts. A routine that is new or gone in
+    /// the list may just have come into the sight of the account or left it,
+    /// so all of them make one count.
+    private static func joined(_ changes: [String], othersOf mark: SchemaChangeRecord) -> String {
         var parts = changes
         if mark.relationsAdded > 0 { parts.append(L("Foreign keys added: \(mark.relationsAdded)")) }
         if mark.relationsRemoved > 0 { parts.append(L("Foreign keys removed: \(mark.relationsRemoved)")) }
         if mark.rulesChanged > 0 { parts.append(L("Tables and views with changed rules: \(mark.rulesChanged)")) }
+        if mark.routineCount > 0 { parts.append(routines(of: mark)) }
         return parts.joined(separator: " · ")
+    }
+
+    static func routines(of mark: SchemaChangeRecord) -> String {
+        L("Changes to functions, procedures and triggers: \(mark.routineCount)")
     }
 }

@@ -105,8 +105,19 @@ struct AnnotationPictures {
             field.stringValue = "An Nguyen"
             try ViewSnapshot.write("names-question-author\(suffix)", AnnotationAlerts.authorAlert(field, isChange: isChange))
         }
-        let box = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-        try ViewSnapshot.write("names-question-export", AnnotationAlerts.exportAlert(["An Nguyen", "Binh"], box))
+        let people = ["An Nguyen", "Binh"]
+        let exports = [
+            ("", AnnotationExport(people: people)), ("-not-shown", AnnotationExport(people: people, notShown: 3)),
+            ("-before-deletion", AnnotationExport(notShown: 3, isBeforeDeletion: true)),
+            ("-row-values", AnnotationExport(people: people, withRowValues: 2, notShown: 3, isBeforeDeletion: true, database: "shop")),
+        ]
+        for (suffix, export) in exports {
+            let authors = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+            let rowValues = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+            let notShown = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+            let alert = AnnotationAlerts.exportAlert(export, authors: authors, rowValues: rowValues, notShown: notShown)
+            try ViewSnapshot.write("names-question-export\(suffix)", alert)
+        }
         let notes = [("", nil), ("-not-checked", AnnotationScreenText.standingNotKnown)] as [(String, String?)]
         for (suffix, note) in notes {
             let mark = ConfirmationMark(Self.entry("How far the order is", "orders", "status", author: "Binh"), of: "status", note: note)

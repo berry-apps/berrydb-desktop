@@ -76,23 +76,28 @@ struct RelationshipCheckLines: View {
 /// button those that belong to the screen. Each place needs a view of its own.
 struct RelationshipRowsView<Buttons: View>: View {
     let place: RelationshipPlace
+    /// The relationship, as far as it is known before its rows are: what was
+    /// counted of it is shown at once, and also where they cannot be read.
+    var known: RelationshipSubject?
     let model: RelationshipRowsModel
     /// Of the schema that the screen shows.
     let read: @MainActor (RelationshipPlace) async -> RelationshipRows?
     /// Moves with that schema.
     var readAt: Date?
+    /// As in `RelationshipRowsModel.Open`.
+    var row: FindingsModel.RowID?
     @ViewBuilder let buttons: Buttons
 
     @State private var rows: RelationshipRows?
     @FocusState private var isButtonFocused: Bool
     @AccessibilityFocusState private var isButtonSpoken: Bool
 
-    private var open: RelationshipRowsModel.Open? { model.open.flatMap { $0.place == place ? $0 : nil } }
+    private var open: RelationshipRowsModel.Open? { model.open.flatMap { $0.place == place && $0.row == row ? $0 : nil } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             // Until there are newer numbers in the panel.
-            if open?.reading.result == nil, let subject = place.subject(of: rows), let check = model.checks[subject] {
+            if open?.reading.result == nil, let subject = place.subject(of: rows, or: known), let check = model.checks[subject] {
                 lines(check, of: rows)
                 AnnotationCaption(RelationshipText.read(check, model.known.change(of: subject)))
             }
@@ -100,7 +105,7 @@ struct RelationshipRowsView<Buttons: View>: View {
             FindingButtons {
                 if let rows, rows.reading != nil, model.canRead() {
                     let title = L("Check the Rows…")
-                    Button(title) { model.openCheck(place, rows) }
+                    Button(title) { model.openCheck(place, rows, in: row) }
                         .disabled(open != nil)
                         .focused($isButtonFocused)
                         .accessibilityFocused($isButtonSpoken)

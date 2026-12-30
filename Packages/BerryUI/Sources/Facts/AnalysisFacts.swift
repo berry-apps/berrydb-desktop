@@ -126,7 +126,7 @@ extension TabFacts {
         case .exact: "exact"
         case .estimate: "estimated"
         case .atLeast: "at least this much, since the count ended early"
-        case .sample: "worked out from a sample of the rows"
+        case .sample: "worked out from a sample"
         case .notCounted: evidence.reason.map { FindingWords.reason($0, in: .english) } ?? "not read"
         }
         let source: String? = evidence.source.map { source in
@@ -134,13 +134,15 @@ extension TabFacts {
             case .statistics: "statistics that the server keeps"
             case .tableCount: "a count that the table keeps"
             case .emptyStorage: "the size of the stored data, which is none"
+            case .query where evidence.count == .sample: "a query that read some of the rows"
             case .query: "a query that counted the rows"
             case .storedSize: "the space that the stored data takes"
             case .catalog: "the catalog of the server"
             case .counters(let since?): "counters that the server keeps since \(time(since))"
             case .counters(nil): "counters of the server, which does not say for certain since when it counts"
             case .names: "names and types alone, no values were compared"
-            case .unknown: "a place that this version of the app does not know"
+            case .definitionText: "the text of a definition, which the app read and not the server"
+            case .unknown: "a source that this version of the app does not know"
             }
         }
         return [count, source.map { "from \($0)" }, evidence.readAt.map { "read at \(time($0))" }].compactMap(\.self).joined(separator: ", ")
@@ -178,6 +180,9 @@ extension TabFacts {
         if let overview = graph.shown {
             entries.append(Self.entry(overview))
             lines.append("Its constraints and index options are on the screen too and are not given here.")
+            if graph.listsRoutines {
+                lines.append("Which functions, procedures and triggers use it is on the screen too and is not given here.")
+            }
             if let impact = graph.impact {
                 lines.append("Of the recent queries on this connection, \(impact.affectedQueries.count) different ones use it or a table affected by it, run \(impact.totalCallCount) times.")
                 let statements = impact.affectedQueries.filter { !StoredRequest.isOne($0.sql) }
@@ -243,11 +248,12 @@ extension TabFacts {
             if let oldest = all.last { lines.append("It begins \(Self.time(oldest.at)).") }
         }
         if let object = history.object { lines.append("Only the changes of \(Self.name(object)) are shown.") }
+        if history.isOfOneRoutine { lines.append("Only the changes of one function, procedure or trigger are shown.") }
 
         var entries: [Entry] = []
         if let detail = history.detail, let mark = history.shown.first(where: { $0.id == detail.markID }) {
             lines.append("Selected: the change of \(Self.time(mark.at)), \(Self.counts(of: mark)).")
-            if detail.isFirstRecord { lines.append("It is the first record: what was there when the app looked for the first time, not a change.") }
+            if detail.isFirstRecord { lines.append("It is the first record: its tables and views were there when the app looked for the first time, and are no change.") }
             if detail.isLoading { lines.append("What it did is still being read.") }
             if let failure = detail.failure { lines.append("What it did could not be read: \(reader.error(failure))") }
             entries = detail.groups.groups.map { group in Entry(.object, Self.name(group.id)) { Self.text(of: group, reader) } }
@@ -266,9 +272,11 @@ extension TabFacts {
         let counts = [
             (mark.added, "added"), (mark.changed, "changed"), (mark.removed, "removed"), (mark.relationsAdded, "foreign keys added"),
             (mark.relationsRemoved, "foreign keys removed"), (mark.rulesChanged, "with other constraints or index options"),
+            (mark.routineCount, "functions, procedures or triggers added, changed or no longer listed"),
         ]
         let words = counts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
-        return words.isEmpty ? "nothing counted" : words.joined(separator: ", ")
+        let told = words.isEmpty ? "nothing counted" : words.joined(separator: ", ")
+        return told + (mark.isAfterMove ? "; before it the connection led to another database, and what differs between the two counts too" : "")
     }
 
     private static func text(of group: SchemaChangeGroup, _ reader: TabReader) -> String {

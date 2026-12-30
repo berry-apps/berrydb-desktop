@@ -384,3 +384,30 @@ extension SQLiteIntrospector: TableSourceReading {
         try await SQLiteTableSourceReader(dialect: dialect) { [connection] in try await connection.queryAll($0) }.source(of: ref.name)
     }
 }
+
+extension SQLiteIntrospector: RoutineReading {
+    /// The triggers of the file. An attached database and `temp` have catalogs
+    /// of their own (https://www.sqlite.org/schematab.html), which only this
+    /// connection sees. They are not read, and the answer names them. A
+    /// temporary trigger can fire for a table of the file
+    /// (https://www.sqlite.org/lang_createtrigger.html).
+    public func routines(in scope: SchemaScope) async throws -> RoutineListing {
+        var listing = try await catalogTriggers.listing()
+        let others = try await connection.queryAll(
+            """
+            SELECT name FROM pragma_database_list WHERE name NOT IN ('main', 'temp')
+            UNION ALL SELECT 'temp' WHERE EXISTS (SELECT 1 FROM sqlite_temp_schema WHERE type = 'trigger')
+            """
+        ).compactMap { $0.text(0) }
+        if !others.isEmpty { listing.gaps.append(.outsideScope(others)) }
+        return listing
+    }
+
+    public func routineTexts(of routines: [RoutineID], in listing: RoutineListing) async throws -> [RoutineID: RoutineText] {
+        try await catalogTriggers.texts(of: routines)
+    }
+
+    private var catalogTriggers: SQLiteTriggers {
+        SQLiteTriggers(catalog: "sqlite_schema") { [connection] in try await connection.queryAll($0) }
+    }
+}

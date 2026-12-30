@@ -12,6 +12,7 @@ import Testing
 struct MetadataConnectionsTests {
     private static let maxExecutionTime = "SET SESSION max_execution_time = 15000"
     private static let maxStatementTime = "SET SESSION max_statement_time = 15"
+    private static let lockWait = "SET SESSION lock_wait_timeout = 5"
 
     /// PostgreSQL bounds each statement on its own, so it has no session
     /// alternative; MySQL keeps them for servers without a per-statement form.
@@ -185,6 +186,83 @@ struct MetadataConnectionsTests {
         #expect(await pool.cachedSessionCount == 1)
     }
 
+    /// A server can lock an account after a few sign-ins that it refused.
+    @Test func aPoolCanStopAfterAFailedConnect() async throws {
+        let script = Script(failingConnects: 2)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = MetadataConnections(stopsAfterFailure: true, driverType: { _ in ScriptedDriver.self })
+        defer { Task { await pool.closeAll() } }
+
+        await #expect(throws: ScriptedError.self) { _ = try await pool.connection(for: session) }
+        for _ in 0..<3 {
+            await #expect(throws: MetadataConnections.NotOpenedAgain.self) { _ = try await pool.connection(for: session) }
+        }
+        #expect(await script.connects == 1)
+
+        // Asked for, it is one more try and not the end of the rule.
+        await pool.mayOpenAgain(sessionID: session.id)
+        await #expect(throws: ScriptedError.self) { _ = try await pool.connection(for: session) }
+        await #expect(throws: MetadataConnections.NotOpenedAgain.self) { _ = try await pool.connection(for: session) }
+        #expect(await script.connects == 2)
+
+        await pool.mayOpenAgain(sessionID: session.id)
+        _ = try await pool.connection(for: session)
+        #expect(await script.connects == 3)
+    }
+
+    /// The server counts it also when nobody waits for the answer any more.
+    @Test func aConnectThatFailsAfterItWasGivenUpCounts() async throws {
+        let gate = Gate()
+        let script = Script(failingConnects: 1, gate: gate)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = MetadataConnections(stopsAfterFailure: true, driverType: { _ in ScriptedDriver.self })
+        defer { Task { await pool.closeAll() } }
+
+        let givenUp = Task { try await pool.connection(for: session) }
+        await gate.waitUntilReached()
+        await pool.abandon(sessionID: session.id)
+        await gate.open()
+        await #expect(throws: ScriptedError.self) { _ = try await givenUp.value }
+        await #expect(throws: MetadataConnections.NotOpenedAgain.self) { _ = try await pool.connection(for: session) }
+        #expect(await script.connects == 1)
+    }
+
+    /// An SSH tunnel that is back allows one more connection, and what was
+    /// opening through the one before can fail after that.
+    @Test func aConnectGivenUpBeforeThePermissionDoesNotCount() async throws {
+        let gate = Gate()
+        let script = Script(failingConnects: 1, gate: gate)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = MetadataConnections(stopsAfterFailure: true, driverType: { _ in ScriptedDriver.self })
+        defer { Task { await pool.closeAll() } }
+
+        let givenUp = Task { try await pool.connection(for: session) }
+        await gate.waitUntilReached()
+        await pool.abandon(sessionID: session.id)
+        await pool.mayOpenAgain(sessionID: session.id)
+        await gate.open()
+        await #expect(throws: ScriptedError.self) { _ = try await givenUp.value }
+        _ = try await pool.connection(for: session)
+        #expect(await script.connects == 2)
+    }
+
+    /// The one that is allowed is the one that is opening already.
+    @Test func aConnectThatIsStillWaitedForCountsAfterThePermission() async throws {
+        let gate = Gate()
+        let script = Script(failingConnects: 1, gate: gate)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = MetadataConnections(stopsAfterFailure: true, driverType: { _ in ScriptedDriver.self })
+        defer { Task { await pool.closeAll() } }
+
+        let opening = Task { try await pool.connection(for: session) }
+        await gate.waitUntilReached()
+        await pool.mayOpenAgain(sessionID: session.id)
+        await gate.open()
+        await #expect(throws: ScriptedError.self) { _ = try await opening.value }
+        await #expect(throws: MetadataConnections.NotOpenedAgain.self) { _ = try await pool.connection(for: session) }
+        #expect(await script.connects == 1)
+    }
+
     /// A server, a pooler or a tunnel closes an idle connection on its own
     /// schedule; the harvest then discards the cached one, which must be
     /// closed and replaced by a fresh connect on the next call, while the
@@ -242,7 +320,7 @@ struct MetadataConnectionsTests {
 
         let connection = try await pool.connection(for: session)
 
-        #expect(await script.executed == [Self.maxExecutionTime, Self.maxStatementTime])
+        #expect(await script.executed == [Self.maxExecutionTime, Self.maxStatementTime, Self.lockWait])
         #expect(await pool.timeoutApplied(sessionID: session.id))
         for try await _ in connection.execute("SELECT 1") {}
         #expect(await script.executed.last == "SELECT 1")
@@ -257,7 +335,7 @@ struct MetadataConnectionsTests {
 
         let connection = try await pool.connection(for: session)
 
-        #expect(await script.executed == [Self.maxExecutionTime, Self.maxStatementTime])
+        #expect(await script.executed == [Self.maxExecutionTime, Self.maxStatementTime, Self.lockWait])
         #expect(await pool.timeoutApplied(sessionID: session.id) == false)
         for try await _ in connection.execute("SELECT 1") {}
         #expect(await script.executed.last == "SELECT 1")
@@ -272,12 +350,13 @@ struct MetadataConnectionsTests {
 
         _ = try await pool.connection(for: session)
 
-        #expect(await script.executed == [Self.maxExecutionTime])
+        #expect(await script.executed == [Self.maxExecutionTime, Self.lockWait])
         #expect(await pool.timeoutApplied(sessionID: session.id))
     }
 
     /// A connection that bounds each statement on its own gets no session
-    /// statement.
+    /// statement for that, and the one for locks, which no form of a single
+    /// statement has.
     @Test func aConnectionThatBoundsEachStatementGetsNoSessionStatement() async throws {
         let script = Script(bounds: true)
         let session = await Self.session(driver: .mysql, script: script)
@@ -287,7 +366,7 @@ struct MetadataConnectionsTests {
         _ = try await pool.connection(for: session)
 
         #expect(await script.bounds == [MetadataConnections.statementTimeout])
-        #expect(await script.executed.isEmpty)
+        #expect(await script.executed == [Self.lockWait])
         #expect(await pool.timeoutApplied(sessionID: session.id))
     }
 
@@ -302,7 +381,7 @@ struct MetadataConnectionsTests {
         _ = try await pool.connection(for: session)
 
         #expect(await script.bounds == [MetadataConnections.statementTimeout])
-        #expect(await script.executed == [Self.maxExecutionTime])
+        #expect(await script.executed == [Self.maxExecutionTime, Self.lockWait])
         #expect(await pool.timeoutApplied(sessionID: session.id))
     }
 
@@ -338,6 +417,22 @@ struct MetadataConnectionsTests {
 
         #expect(await script.executed == [setting])
         #expect(await pool.timeoutApplied(sessionID: session.id) == false)
+        for try await _ in connection.execute("SELECT 1") {}
+        #expect(await script.closes == 0)
+    }
+
+    /// Only the connection for metadata gives up on a lock after 5 seconds. A
+    /// server that refuses the setting keeps its connection.
+    @Test(arguments: [(SideConnectionPurpose.metadata, false), (.metadata, true), (.monitor, false), (.diagram, false)])
+    func mysqlBoundsTheLockWaitOfMetadataAlone(purpose: SideConnectionPurpose, refused: Bool) async throws {
+        let script = Script(rejecting: refused ? [Self.lockWait] : [], bounds: true)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = MetadataConnections(purpose: purpose, driverType: { _ in ScriptedDriver.self })
+        defer { Task { await pool.closeAll() } }
+
+        let connection = try await pool.connection(for: session)
+
+        #expect(await script.executed == (purpose == .metadata ? [Self.lockWait] : []))
         for try await _ in connection.execute("SELECT 1") {}
         #expect(await script.closes == 0)
     }

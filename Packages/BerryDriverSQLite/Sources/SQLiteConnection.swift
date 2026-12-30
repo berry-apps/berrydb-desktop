@@ -429,6 +429,21 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             }
         }
     }
+
+    /// The table and column behind each result column of `sql`, nil for one
+    /// that has none. The statement is compiled and never stepped.
+    func describe(_ sql: String) throws -> [(table: String, column: String)?] {
+        guard !isClosed else { throw DriverError.notConnected }
+        try StatementText.handOver(sql)
+        let db = handle.db
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw currentError(db) }
+        defer { sqlite3_finalize(stmt) }
+        return (0..<sqlite3_column_count(stmt)).map { index in
+            guard let table = sqlite3_column_table_name(stmt, index), let column = sqlite3_column_origin_name(stmt, index) else { return nil }
+            return (String(cString: table), String(cString: column))
+        }
+    }
 }
 
 extension SQLiteConnection: ValueSizeLimiting {

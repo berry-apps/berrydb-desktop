@@ -153,9 +153,11 @@ extension WorkspaceViewModel {
             try await connectionManager.reopen(session)
             guard let self else { return }
             // These went with the tunnel too, and open again when needed.
-            for pool in [metadataConnections, monitorConnections, accountConnections, diagramConnections] {
+            for pool in [metadataConnections, monitorConnections, accountConnections, diagramConnections, routineConnections] {
                 await pool.abandon(sessionID: session.id)
             }
+            // The server has just taken the same sign-in.
+            await routineConnections.mayOpenAgain(sessionID: session.id)
             await readOnlyConnections.abandon(sessionID: session.id)
             await planRouter.abandon(sessionID: session.id)
             await objectConnections.abandon(sessionID: session.id)

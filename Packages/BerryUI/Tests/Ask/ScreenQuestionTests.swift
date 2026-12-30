@@ -221,14 +221,14 @@ struct ScreenQuestionTests {
         let said = try await facts(report)
         #expect(said.contains("Open findings: 0."))
         for line in FindingWords.coverage(report.coverage, in: .english) { #expect(said.contains(line), "\(line)") }
-        #expect(said.contains("11 of 13 checks ran.") && said.contains("audit, shop") && said.contains("Not checked: 1. Checked in part: 1."))
+        #expect(said.contains("13 of 15 checks ran.") && said.contains("audit, shop") && said.contains("Not checked: 1. Checked in part: 1."))
         for gap in gaps {
             #expect(said.contains(FindingWords.name(gap.check, in: .english) + ": " + FindingWords.notChecked(gap, in: .english)))
         }
         // The words of the server can hold what the person did not mean to send.
         #expect(!said.contains("zq"), "\(said)")
         let file = try await facts(FoundThings.report([Finding](), gaps: FoundThings.sqliteGaps, statistics: nil))
-        #expect(file.contains("6 of 6 checks ran.") && file.contains(FindingWords.notForEngine(7, in: .english)))
+        #expect(file.contains("8 of 8 checks ran.") && file.contains(FindingWords.notForEngine(7, in: .english)))
         #expect(file.contains(FindingWords.name(.oldTransactionIDs, in: .english)))
         #expect(!file.contains("Not checked") && !file.contains("No statistics were read."), "\(file)")
         #expect(said.contains(TabFacts.time(FoundThings.day)))
@@ -236,7 +236,7 @@ struct ScreenQuestionTests {
         await model.loadQueries { InsightsReport(insights: [], workloadSkipped: nil, queries: 5, queriesRead: 3) }
         let whole = try await facts(FoundThings.report([Finding]()))
         #expect(whole.contains("no plan of them was read: 2."))
-        #expect(whole.contains("13 of 13 checks ran.") && !whole.contains("Not checked"))
+        #expect(whole.contains("15 of 15 checks ran.") && !whole.contains("Not checked"))
         await model.loadQueries {
             InsightsReport(insights: [], workloadSkipped: nil, queries: 0, queriesRead: 0, historyFailure: "zqerror")
         }

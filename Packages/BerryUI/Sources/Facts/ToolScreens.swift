@@ -96,6 +96,8 @@ struct ToolScreens {
         /// Of the object that was selected when it was asked for.
         var overview: TableGraphOverview?
         var impact: ImpactSimulator.Report?
+        /// Whether functions, procedures and triggers are listed for it.
+        var listsRoutines = false
 
         /// Nil while what depends on the selected object is being read.
         var shown: TableGraphOverview? { overview?.object.id == selected ? overview : nil }
@@ -106,6 +108,8 @@ struct ToolScreens {
         /// Those to choose from, of one table or view or of all.
         var shown: [SchemaChangeRecord] = []
         var object: SchemaObjectKey?
+        /// Which one is not said to the assistant.
+        var isOfOneRoutine = false
         var detail: SchemaHistoryModel.Detail?
     }
 

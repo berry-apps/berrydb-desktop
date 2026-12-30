@@ -1,11 +1,13 @@
-import BerryCore
+import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import BerryGraph
 import BerryStore
 import Foundation
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// The line above the object list: what the schema check of a session found
@@ -136,6 +138,109 @@ struct SchemaCheckNoteTests {
         vm.disconnect()
     }
 
+    /// They are read after the check, which found nothing new by then.
+    @Test func aChangeOfRoutinesAloneIsNotZeroChanges() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = makeProfile()
+        // Routines are kept for a saved connection alone.
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        try await visit(vm, profile, running: "CREATE TABLE customers (id INTEGER PRIMARY KEY)")
+        let store = try #require(vm.store), id = profile.id
+        // The first list is what is there, and records no change.
+        try await until { (try? store.schemaGraphState(profileID: id)?.routinesCheckedAt) != nil }
+        await vm.untilRoutinesAreRead()
+        let lastVisit = try lastCheck(vm, profile)
+        vm.disconnect()
+
+        try await visit(vm, profile)
+        try await exec("""
+            CREATE TRIGGER log_insert AFTER INSERT ON customers BEGIN SELECT 1; END;
+            CREATE TRIGGER log_delete AFTER DELETE ON customers BEGIN SELECT 1; END;
+            """, on: try #require(vm.session))
+        try await vm.refreshObjects(harvestReason: .ownDDL)
+        try await until {
+            if case .changed? = await vm.schemaCheck { true } else { false }
+        }
+
+        let mark = try #require(try await vm.timelineSnapshots().first)
+        #expect(mark.itemCount == 0 && mark.routineCount == 2)
+        let changeID = try #require(mark.id)
+        #expect(vm.schemaCheck == .changed(count: 2, since: lastVisit, firstChangeID: changeID))
+        vm.disconnect()
+    }
+
+    @Test func aChangeOfRoutinesBySomebodyElseIsCountedAtTheNextVisit() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = makeProfile()
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        try await visit(vm, profile, running: "CREATE TABLE customers (id INTEGER PRIMARY KEY)")
+        await vm.untilRoutinesAreRead()
+        let store = try #require(vm.store), lastVisit = try lastCheck(vm, profile)
+        vm.disconnect()
+
+        let other = try await SQLiteDriver().connect(ConnectionConfig(driver: .sqlite, name: "other", filePath: profile.filePath))
+        for try await _ in other.execute("CREATE TRIGGER log_insert AFTER INSERT ON customers BEGIN SELECT 1; END;") {}
+        await other.close()
+        // More than the hour goes by for which a list counts as read.
+        let readAt = try #require(try store.schemaGraphState(profileID: profile.id)?.routinesCheckedAt)
+        try store.updateSchemaGraphState(profileID: profile.id) { $0.routinesCheckedAt = readAt.addingTimeInterval(-7_200) }
+
+        try await visit(vm, profile)
+        await vm.untilRoutinesAreRead()
+        let mark = try #require(try await vm.timelineSnapshots().first)
+        #expect(mark.itemCount == 0 && mark.routineCount == 1)
+        let changeID = try #require(mark.id)
+        #expect(vm.schemaCheck == .changed(count: 1, since: lastVisit, firstChangeID: changeID))
+        #expect(!vm.isSchemaCheckWithoutRoutines)
+        vm.disconnect()
+    }
+
+    /// Within the hour, and without a second connection, the tables are read
+    /// alone. "No schema changes" would then stand for routines that nobody
+    /// looked at.
+    @Test func aCheckWithoutTheRoutinesSaysSo() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = makeProfile()
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        try await visit(vm, profile, running: "CREATE TABLE customers (id INTEGER PRIMARY KEY)")
+        await vm.refreshSchemaAndWait()
+        await vm.untilRoutinesAreRead()
+        #expect(vm.schemaCheck == .recorded && !vm.isSchemaCheckWithoutRoutines)
+        let lastVisit = try lastCheck(vm, profile)
+        vm.disconnect()
+        #expect(!vm.isSchemaCheckWithoutRoutines)
+
+        try await visit(vm, profile)
+        await vm.untilRoutinesAreRead()
+        #expect(vm.schemaCheck == .unchanged(since: lastVisit) && vm.isSchemaCheckWithoutRoutines)
+
+        await vm.refreshSchemaAndWait()
+        await vm.untilRoutinesAreRead()
+        #expect(vm.schemaCheck == .unchanged(since: lastVisit) && !vm.isSchemaCheckWithoutRoutines)
+
+        vm.routineConnections = MetadataConnections(isReadOnly: true, driverType: { _ in nil })
+        try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: try #require(vm.session))
+        await vm.refreshSchemaAndWait(harvestReason: .ownDDL)
+        await vm.untilRoutinesAreRead()
+        #expect(vm.routineOutcome == .noConnection && vm.isSchemaCheckWithoutRoutines)
+        guard case .changed(count: 1, since: lastVisit, firstChangeID: _)? = vm.schemaCheck else {
+            Issue.record("the new table is counted: \(String(describing: vm.schemaCheck))")
+            return
+        }
+        vm.disconnect()
+    }
+
+    @Test func theTextNamesWhatWasChecked() {
+        let day = Date(timeIntervalSince1970: 1_797_000_000), added = ". Only tables and views were checked."
+        for note in [SchemaCheckNote.changed(count: 2, since: day, firstChangeID: 1), .unchanged(since: day), .recorded] {
+            #expect(note.text(isWithoutRoutines: true) == note.text + added)
+            #expect(note.text(isWithoutRoutines: false) == note.text)
+        }
+        // It says already that nothing was checked.
+        let notChecked = SchemaCheckNote.notChecked(.production)
+        #expect(notChecked.text(isWithoutRoutines: true) == notChecked.text)
+    }
+
     private func waitForRules(_ vm: WorkspaceViewModel, after reads: Int) async throws {
         let deadline = ContinuousClock.now + .seconds(240)
         while vm.rulesRevision <= reads {
@@ -187,7 +292,7 @@ struct SchemaCheckNoteTests {
         let bundle = try #require(Bundle(path: path))
         for key in [
             "%lld schema changes since %@", "1 schema change since %@", "No schema changes since the last check on %@",
-            "Schema recorded for the first time", "Schema changes not checked: %@",
+            "%@. Only tables and views were checked.", "Schema recorded for the first time", "Schema changes not checked: %@",
             "a production connection is not read in the background",
             "the connection to the database was lost or could not be opened", "this account may not read the schema of the database",
             "reading the schema took too long",

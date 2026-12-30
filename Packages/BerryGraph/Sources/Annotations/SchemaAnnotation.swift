@@ -148,6 +148,43 @@ public struct SchemaAnnotation: Sendable, Equatable {
 }
 
 extension SchemaAnnotation {
+    /// Entries that have a screen beside those that the workspace shows
+    /// itself. Whoever adds a screen names them. Empty while none was added.
+    public struct Screens: Sendable {
+        /// Fields that have a screen at a table, a view or a column.
+        public var fields: Set<Field>
+        /// Fields that have one there too, but whose texts hold values from
+        /// rows. A person is asked before such a text goes into a file.
+        public var fieldsWithRowValues: Set<Field>
+        /// Kinds of places that the workspace does not know, as the kind of
+        /// `Place.object`, each with the fields that have a screen there.
+        public var kinds: [String: Set<Field>]
+
+        public init(fields: Set<Field> = [], fieldsWithRowValues: Set<Field> = [], kinds: [String: Set<Field>] = [:]) {
+            self.fields = fields
+            self.fieldsWithRowValues = fieldsWithRowValues
+            self.kinds = kinds
+        }
+    }
+
+    /// Whether the workspace or one of `screens` shows it. False for an entry
+    /// that is kept as it came: in a field, for a check or at a kind of place
+    /// that is not known here, or where no page looks for such a text. It can
+    /// hold anything, also values from rows, and nobody sees that here, so a
+    /// person is asked before it goes into a file.
+    ///
+    /// The list of texts whose table is gone shows also these. That depends on
+    /// the schema of the moment and counts for nothing here.
+    public func isShown(by screens: Screens) -> Bool {
+        guard place.isOfKnownKind else { return screens.kinds[place.object.kind]?.contains(field) == true }
+        // The page of a table has names for it and its columns alone.
+        if field.isNameOrDescription { return !place.isPart }
+        // `RelationshipDecisions` lists what people said.
+        if field.isRelationship { return source == .person }
+        if !place.isPart, screens.fields.contains(field) || screens.fieldsWithRowValues.contains(field) { return true }
+        return field.check?.known != nil
+    }
+
     /// The key of what was seen, in a file and in `more`.
     static let seenKey = "seen"
 

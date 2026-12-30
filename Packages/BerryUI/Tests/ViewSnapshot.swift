@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverTestKit
 import SwiftUI
 import Testing
 
@@ -51,6 +52,17 @@ enum ViewSnapshot {
         return bitmap
     }
 
+    /// Lays `view` out until something is so. SwiftUI does it in its own time,
+    /// on a busy machine after seconds.
+    static func wait(for view: NSView, _ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while !isTrue(), ContinuousClock.now < deadline {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(isTrue(), sourceLocation: location)
+    }
+
     /// A part of a view under test that can be found again: SwiftUI draws its
     /// own buttons without an `NSView` for each.
     struct Marker: NSViewRepresentable {
@@ -68,6 +80,10 @@ enum ViewSnapshot {
             if let frame = markedFrame(in: part) { return frame }
         }
         return nil
+    }
+
+    static func scrollView(in view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
     }
 
     /// Puts the keyboard into the first text field of a view.

@@ -170,6 +170,7 @@ enum ObjectText {
         let note = switch (evidence.count, evidence.source) {
         case (_, .emptyStorage?): L("No data is stored")
         case (_, .tableCount?): L("A count that the table keeps")
+        case (_, .definitionText?): EvidenceText.summary(of: evidence)
         case (.exact, _): L("Counted")
         case (.sample, _): L("From a sample")
         case (.atLeast, _), (.notCounted, _): EvidenceText.reason(of: evidence)
@@ -341,6 +342,20 @@ enum ObjectText {
         case .noConnection: L("A transaction is open on the only connection to this database. This is read when the transaction ends.")
         }
         return keepsContent ? reason + " " + L("What is shown was read before.") : reason
+    }
+
+    static func reading(_ section: ObjectTabState.Section, hasRows: Bool) -> String {
+        switch section {
+        case .overview: hasRows ? L("Reading the columns…") : L("Reading what it uses…")
+        case .definition: L("Reading the definition…")
+        }
+    }
+
+    static func notRead(_ section: ObjectTabState.Section, hasRows: Bool) -> String {
+        switch section {
+        case .overview: hasRows ? L("The columns could not be read") : L("What it uses could not be read")
+        case .definition: L("The definition could not be read")
+        }
     }
 
     static func openTransaction(isIncluded: Bool) -> String {

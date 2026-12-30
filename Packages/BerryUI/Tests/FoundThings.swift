@@ -90,6 +90,34 @@ enum FoundThings {
         )
     }()
 
+    /// `shop` with a table `clients` like `customers`, and with foreign keys of
+    /// `customer` in `orders`.
+    ///
+    /// - Parameter keys: the name of each, nil for one without, and its target.
+    static func shopWithKeys(_ keys: [(name: String?, target: String)]) -> SchemaSnapshot {
+        let rules = TableRules(foreignKeys: keys.map { name, target in
+            var key = TableRules.ForeignKey(columns: ["customer"], referencedColumns: ["id"])
+            (key.name, key.referencedSchema, key.referencedTable) = (name, "shop", target)
+            return key
+        })
+        return SchemaSnapshot(
+            engine: shop.engine, version: shop.version, readAt: shop.readAt, schemas: shop.schemas,
+            objects: shop.objects.flatMap { object -> [SchemaSnapshot.Object] in
+                object.key == table("orders")
+                    ? [.init(key: object.key, definition: object.definition, rules: rules)]
+                    : [object, .init(key: table("clients"), definition: object.definition, rules: object.rules)]
+            },
+            facts: shop.facts
+        )
+    }
+
+    /// What `customer_id` of a table `bills` in a SQLite file refers to. Its
+    /// foreign key has no name.
+    static let bills = RelationshipSubject(
+        table: table("bills", in: nil), columns: ["customer_id"],
+        target: RelationshipTarget(table: TableRef(name: "customers"), columns: ["id"])
+    )
+
     static let checks = Finding.Group.allCases.flatMap(\.checks)
 
     /// All checks ran but for those in `gaps` that name no number of tables.
@@ -109,6 +137,28 @@ enum FoundThings {
         _ findings: [Finding], gaps: [FindingGap] = [], statistics: Date? = day, seesEverything: Bool? = nil
     ) -> FindingsReport {
         report(findings.map { FindingsReport.Item(finding: $0) }, gaps: gaps, statistics: statistics, seesEverything: seesEverything)
+    }
+
+    /// `customer` of a table, which refers to `customers` by a foreign key or
+    /// because a person said so.
+    static func toCheck(_ name: String, isDeclared: Bool = true, rows: Int64? = nil) -> RowsToCheck.Item {
+        let target = RelationshipTarget(table: TableRef(database: "shop", name: "customers"), columns: ["id"])
+        let key = SchemaAnnotation.Place.constraint(name + "_customer", columns: ["customer"], of: table(name))
+        return RowsToCheck.Item(
+            RelationshipSubject(table: table(name), columns: ["customer"], target: target), key: isDeclared ? key : nil,
+            declaration: isDeclared ? .declared : .notDeclared, tableRows: rows
+        )
+    }
+
+    /// What a count of `items` found, which stand at one place.
+    static func broken(_ items: [RowsToCheck.Item]) -> Finding {
+        let evidence = Evidence(count: .exact, source: .query, readAt: day, rowsRead: 12)
+        let checks = items.map { RelationshipCheck(key: $0.subject.key, rows: 12, withoutParent: 2, evidence: evidence) }
+        let subject = items[0].subject
+        return Finding(
+            place: items[0].key ?? .referring(subject.columns, of: subject.table),
+            detail: .rowsWithoutParent(checks, isDeclared: items[0].declaration != .notDeclared), evidence: evidence
+        )
     }
 
     /// What the engine has no numbers for.

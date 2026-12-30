@@ -81,10 +81,6 @@ struct TunnelNoticeTests {
         #expect(failed.detail == "no answer" && failed.tryTitle != nil)
     }
 
-    private static func scrollView(in view: NSView) -> NSScrollView? {
-        (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
-    }
-
     /// What was not restored stands at the end of the text.
     @Test func aLongNoticeScrollsAndDoesNotGrow() async throws {
         func banner(_ loss: SessionLoss) throws -> TunnelBanner {
@@ -110,11 +106,11 @@ struct TunnelNoticeTests {
             defer { window.contentView = nil }
             content.layoutSubtreeIfNeeded()
             guard scrolls else {
-                #expect(Self.scrollView(in: content) == nil)
+                #expect(ViewSnapshot.scrollView(in: content) == nil)
                 continue
             }
-            try await GridWindow.untilShown { (Self.scrollView(in: content)?.documentView?.frame.height ?? 0) > 0 }
-            let scroll = try #require(Self.scrollView(in: content))
+            try await GridWindow.untilShown { (ViewSnapshot.scrollView(in: content)?.documentView?.frame.height ?? 0) > 0 }
+            let scroll = try #require(ViewSnapshot.scrollView(in: content))
             let text = try #require(scroll.documentView)
             #expect(scroll.contentView.bounds.height < text.frame.height)
             // As high as the text is at this width, so that its end is there.

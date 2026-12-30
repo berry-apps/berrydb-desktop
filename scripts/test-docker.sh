@@ -119,6 +119,9 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Columns of a view on MySQL and MariaDB
+Columns of a view on Postgres
+Columns of a view on SQL Server
 Comment plan on MySQL
 Comment plan on Postgres
 Comment plan on SQL Server
@@ -200,6 +203,7 @@ MCP partition queries on dynamodb-local
 MCP privilege check on MySQL and MariaDB
 MCP privilege check on PostgreSQL
 Memory for the SQL Server catalog
+Modules on SQL Server
 Mongo driver conformance
 Mongo family smoke
 Mongo operations on servers
@@ -266,6 +270,8 @@ Redis connections on their database
 Redis console connection
 Redis driver conformance
 Reset times on Postgres
+Routines and triggers on a server
+Routines on Postgres
 Row limit on MySQL
 Row limit on Postgres
 Row limit on SQL Server
@@ -339,6 +345,7 @@ Table alteration on Postgres
 Table alteration on SQL Server
 TLS through an SSH tunnel
 Transaction of a schema change on servers
+Triggers on a libSQL server
 User access on real servers
 User access on SQL Server
 User grants on real servers

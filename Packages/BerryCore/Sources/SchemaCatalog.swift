@@ -346,7 +346,8 @@ public actor SchemaCatalog {
         }
     }
 
-    func read<Value: Sendable>(
+    /// What `body` reads of `database` on the session's own connection.
+    package func read<Value: Sendable>(
         _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {
         let hold = try await enter(quietly: quietly)

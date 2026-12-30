@@ -73,7 +73,7 @@ struct WorkspaceScreenTests {
     /// Their tabs would have one id.
     @Test func theIDOfAToolIsTaken() {
         for kind in WorkspaceToolKind.allCases { #expect(!WorkspaceScreens.register(sample(id: kind.rawValue))) }
-        #expect(!WorkspaceScreens.register(sample(id: "schemaBaseline")))
+        for id in ["schemaBaseline", "routines"] { #expect(!WorkspaceScreens.register(sample(id: id))) }
     }
 
     @Test func anIDWithOtherCharactersIsRefused() {
@@ -113,6 +113,28 @@ struct WorkspaceScreenTests {
         #expect(entries[place].subtitle == "What changed since the schema was pinned")
         #expect(!entries[place].isEnabled, "There is no connection.")
         #expect(entries[place - 1].action == "compare_schemas")
+    }
+
+    // MARK: Routines
+
+    @Test func theRoutinesAreListedBesideTheBaseline() throws {
+        #expect(WorkspaceScreens.listed(in: .database).prefix(2).map(\.menuTitle) == ["Schema Baseline…", "Routines…"])
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let (workspace, window) = try WorkspacePanes.open(vm)
+        defer { close(window) }
+        let entries = CommandPaletteEntries.build(from: workspace.menuActions)
+        let entry = try #require(entries.first { $0.action == "routines" })
+        #expect(entry.title == "Routines…" && entry.subtitle == "Functions, procedures and triggers, and the tables they use")
+        #expect(!entry.isEnabled, "There is no connection.")
+    }
+
+    @Test func closingTheRoutinesForgetsTheFilter() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.openScreen("routines")
+        #expect(vm.activeTab?.title == "Routines" && vm.activeTab?.staysInMainWindow == true)
+        vm.routinesModel.show(table: TableRef(database: "shop", name: "orders"))
+        vm.closeTab(id: "tool:routines")
+        #expect(vm.routinesModel.filter == .all)
     }
 
     // MARK: Menu, palette and assistant

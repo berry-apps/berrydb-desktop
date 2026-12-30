@@ -41,12 +41,13 @@ extension WorkspaceViewModel {
             return try? await objects.detail(table, .apart).columns
         }
         if let store {
-            work.keep = { result, columns in
-                do {
-                    return try await offMainActor { try store.keep(result, of: reading, columns: columns, marks: marks) }
-                } catch {
-                    return false
-                }
+            // The connection can be gone by the end.
+            let profileID = activeProfileID
+            work.keep = { [weak self] result, columns in
+                let isKept = (try? await offMainActor { try store.keep(result, of: reading, columns: columns, marks: marks) }) == true
+                // No check looks at how many rows there are.
+                if isKept, reading.measures.contains(where: { $0 != .rows }) { self?.noteRowsCounted(of: profileID) }
+                return isKept
             }
         }
         work.ask = { await ReadingQuestion.ask($0, in: NSApp?.keyWindow ?? NSApp?.mainWindow) }
@@ -62,6 +63,21 @@ extension WorkspaceViewModel {
         let statement = "SELECT count(*) FROM \(session.dialect.qualifiedName(of: table));"
         work.openStatement = { [weak self] in self?.openServerStatement(statement) }
         return work
+    }
+
+    /// Every window with the findings of this connection gets those of the rows
+    /// anew.
+    private func noteRowsCounted(of profileID: UUID?) {
+        for window in windowsOnTheStore where window.activeProfileID == profileID { window.takeRowsCounted() }
+    }
+
+    /// Lets the checks look at what was counted. While a check is open in
+    /// Insights they wait until it is closed: a finding that ends with the
+    /// count would take the panel with it, and a new one would move the rows
+    /// under the hand of the person. The panel has the numbers meanwhile.
+    func takeRowsCounted() {
+        hasLateCount = relationshipRows.open != nil
+        if !hasLateCount { measurementsRevision += 1 }
     }
 
     /// The stored numbers of the tables of a database. Nil where none can be

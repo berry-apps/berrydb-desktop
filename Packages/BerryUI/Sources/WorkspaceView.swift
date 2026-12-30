@@ -116,9 +116,12 @@ public struct WorkspaceView: View {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
         let license = LicenseManager.makeDefault()
+        let viewModel = WorkspaceViewModel()
         self.init(
-            viewModel: WorkspaceViewModel(), license: license,
-            aiController: AIPanelController(license: license, backendURL: LicenseManager.backendURL()),
+            viewModel: viewModel, license: license,
+            aiController: AIPanelController(
+                license: license, backendURL: LicenseManager.backendURL(), windowStore: viewModel.store
+            ),
             databaseTarget: databaseTarget, checkForUpdates: checkForUpdates
         )
     }
@@ -1095,7 +1098,9 @@ public struct WorkspaceView: View {
                     if viewModel.hasDatabaseList { DatabaseSwitcher(viewModel: viewModel, open: openDatabase) }
                     if viewModel.session != nil {
                         if let note = viewModel.schemaCheck {
-                            SchemaCheckLine(note: note) { viewModel.openSchemaHistory(at: $0) }
+                            SchemaCheckLine(note: note, isWithoutRoutines: viewModel.isSchemaCheckWithoutRoutines) {
+                                viewModel.openSchemaHistory(at: $0)
+                            }
                         }
                         objectTypeFilterBar
                         if !viewModel.objects.isEmpty {
@@ -1792,11 +1797,17 @@ public struct WorkspaceView: View {
                 pasteboard.setString(object.qualifiedName, forType: .string)
             }
             Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
-            if object.kind.isRelational {
-                Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
-                if viewModel.canHaveHistory(object) {
-                    Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
+            Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
+            if viewModel.canHaveHistory(object) {
+                Button(L("Show Changes in Time Machine")) {
+                    if object.kind.isRelational {
+                        viewModel.openSchemaHistory(of: object)
+                    } else {
+                        Task { await viewModel.showRoutineHistory(of: object) }
+                    }
                 }
+            }
+            if object.kind.isRelational {
                 if viewModel.usersSource != nil, viewModel.userManagementSupported {
                     Button(L("Who Can Reach This?")) { showAccess(to: object) }
                 }
@@ -2702,6 +2713,7 @@ public struct WorkspaceView: View {
                 load: { try await viewModel.findings(isWhole: $0) },
                 loadQueries: { await viewModel.recentQueryInsights() },
                 onReveal: { viewModel.reveal($0) },
+                onRevealColumn: { viewModel.reveal($0, column: $1) },
                 onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
                 relationships: viewModel.relationshipRows, readRows: { await viewModel.rows(of: $0) },
@@ -2721,7 +2733,7 @@ public struct WorkspaceView: View {
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
                 rules: { await viewModel.storedRules(ofNode: $0) },
-                readsRules: viewModel.session?.readsTableRules == true,
+                readsRules: viewModel.session?.readsTableRules == true, routines: viewModel.graphRoutinesSource,
                 revealable: { viewModel.listedObjects(among: $0) },
                 onReveal: { viewModel.revealObject($0) },
                 onShow: { viewModel.toolScreens.graph = $0 },
@@ -2752,6 +2764,9 @@ public struct WorkspaceView: View {
                 drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
                 openBaseline: { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) },
                 points: viewModel.schemaPointsWork(),
+                routine: Binding(get: { viewModel.routineOfHistory }, set: { viewModel.routineOfHistory = $0 }),
+                routines: viewModel.routineHistory,
+                openRoutine: { viewModel.openingRoutine($0) },
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }

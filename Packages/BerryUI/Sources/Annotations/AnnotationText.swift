@@ -213,6 +213,19 @@ public enum AnnotationScreenText {
         L("Not in the file, because their table or column has a name that a file cannot hold: \(entries.count) (\(firstNames(entries.names)))")
     }
 
+    /// Which of several databases a question or a result is about.
+    static func database(_ name: String, bundle: Bundle = berryModuleBundle) -> String {
+        String(localized: "Database: \(name)", bundle: bundle)
+    }
+
+    static func withRowValues(_ count: Int) -> String {
+        L("Not exported, because they hold values from rows: \(count)")
+    }
+
+    static func notShown(_ count: Int) -> String {
+        L("Not exported, because this version cannot show them: \(count)")
+    }
+
     // MARK: Failures
 
     /// Why the texts could not be read or saved.

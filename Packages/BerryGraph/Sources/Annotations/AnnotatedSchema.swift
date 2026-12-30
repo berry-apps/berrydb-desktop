@@ -29,7 +29,7 @@ struct AnnotatedSchema {
         let columns: Set<String>
     }
 
-    private let snapshot: SchemaSnapshot
+    let snapshot: SchemaSnapshot
     private let rule: NameRule
     private let covered: Set<String>?
     /// Where each object is in the snapshot.
@@ -60,6 +60,14 @@ struct AnnotatedSchema {
         [SchemaObjectKind.table, .view].lazy.compactMap { kind in
             object(SchemaObjectKey(database: table.database, name: table.name, kind: kind.rawValue))
         }.first
+    }
+
+    /// These tables and views alone, by the names that the schema has for them.
+    func only(_ tables: [TableRef]) -> SchemaSnapshot {
+        SchemaSnapshot(
+            engine: snapshot.engine, version: snapshot.version, readAt: snapshot.readAt, schemas: snapshot.schemas,
+            objects: Set(tables).compactMap(tableOrView), facts: snapshot.facts
+        )
     }
 
     mutating func find(_ place: SchemaAnnotation.Place) -> Found {

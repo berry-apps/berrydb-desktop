@@ -366,6 +366,43 @@ struct SSHReconnectWorkspaceTests {
         await server.close()
     }
 
+    /// The connection for the routines went through the tunnel too, and the
+    /// next reading opens another one.
+    @Test func aTunnelOfRoutinesIsWatched() async throws {
+        let store = TemporaryStoreFile()
+        let knownHosts = TemporaryKnownHosts()
+        let file = temporaryFile("berry-routines")
+        defer {
+            store.remove()
+            knownHosts.remove()
+            try? FileManager.default.removeItem(at: file)
+        }
+        makeTable(at: file)
+        let server = try await LoopbackSSHServer.start()
+        let (vm, profile, manager) = try tunneledSQLite(file, through: server, store: store, knownHosts: knownHosts)
+        // No reading of its own closes the connection meanwhile.
+        vm.intelligenceEntitled = false
+        await vm.connect(profile: profile)
+        let session = try #require(vm.session), watch = try #require(vm.tunnelWatch), connections = vm.routineConnections
+        let before = try await connections.connection(for: session), lost = session.connection.id
+        // A connection that failed because of the drop is no refusal.
+        await connections.noteFailure(sessionID: session.id)
+
+        await server.dropConnections()
+        try await until { await MainActor.run { session.connection.id != lost && watch.state == .connected } }
+        #expect(await connections.cachedSessionCount == 0)
+        let after = try await connections.connection(for: session)
+        #expect(after.id != before.id)
+
+        vm.intelligenceEntitled = true
+        await vm.refreshSchemaAndWait()
+        try await until { await vm.routineReadings.isEmpty }
+        #expect(vm.routineOutcome == .read(isComplete: true))
+        vm.disconnect()
+        await manager.closeAll()
+        await server.close()
+    }
+
     /// Drops the SSH connection of a session in read-only mode, and checks
     /// that the engine itself refuses a write on the connection that comes
     /// back: the statement goes past every check of the app.

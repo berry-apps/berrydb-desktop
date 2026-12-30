@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 import SwiftUI
 import Testing
@@ -57,6 +58,19 @@ struct TableGraphOverviewTests {
         #expect(orders.viewsNotKnown == 1)
     }
 
+    /// The mark stands beside those that are listed, on the card and on the
+    /// page of the table.
+    @Test func whatIsListedAndNotReadInFullIsMarkedInItsRow() throws {
+        let orders = SchemaObject(kind: .table, name: "orders", database: "shop")
+        let use = ListedRoutines.catalog(ListedRoutines.shop, views: ListedRoutines.views).using(orders.ref)
+        let shown = GraphRoutines(.read(use), of: orders, on: .postgres)
+        let rows = try #require(shown.listed.value).rows
+        #expect(rows.filter { !$0.isReadInFull }.map(\.routine) == [ListedRoutines.id("close_month")])
+        #expect(rows.count > 1)
+        #expect(use.canBeMissing == [ListedRoutines.id("sealed")])
+        #expect(GraphRoutines(.schemaNotRead, of: orders, on: .postgres).listed.value == nil)
+    }
+
     @Test func aViewThatCouldNotBeReadSaysSo() throws {
         let hidden = try #require(TableGraphOverview(of: Fixture.id(.view, "sales", "hidden"), in: Fixture.graph))
         #expect(!hidden.sourcesKnown && hidden.viewsNotKnown == 0 && hidden.dependsOn.isEmpty)
@@ -78,6 +92,26 @@ struct GraphExplorerPictures {
                 schema: .checked, selected: id, objects: { GraphObject.all(in: Fixture.graph) },
                 overview: { TableGraphOverview(of: $0, in: Fixture.graph) }, simulateImpact: { _ in nil },
                 revealable: { shown in name == "graph-narrow" ? [] : Set(shown.map(\.id)) }, onReveal: { _ in }, onClose: {}
+            ))
+        }
+    }
+
+    /// The group between the tables that depend on it and the blast radius,
+    /// with the words of each case.
+    @Test func functionsProceduresAndTriggers() async throws {
+        let orders = SchemaObject(kind: .table, name: "orders", database: "shop")
+        let use = ListedRoutines.catalog(ListedRoutines.shop, views: ListedRoutines.views).using(orders.ref)
+        let none = ListedRoutines.catalog([], listGaps: [.outsideScope(["archive"])]).using(orders.ref)
+        let cases: [(name: String, stored: StoredRoutines<RoutineCatalog.TableUse>, width: CGFloat)] = [
+            ("graph-routines", .read(use), 900), ("graph-routines-narrow", .read(use), 520),
+            ("graph-routines-none", .read(none), 900), ("graph-routines-not-read", .schemaNotRead, 900),
+        ]
+        for (name, stored, width) in cases {
+            let source = GraphRoutinesSource(key: nil, load: { _ in GraphRoutines(stored, of: orders, on: .postgres) }, onAction: { _, _ in })
+            try await ViewSnapshot.write(name, size: CGSize(width: width, height: 900), settle: .milliseconds(400), GraphExplorerView(
+                schema: .checked, selected: Fixture.id(.table, "sales", "orders"), objects: { GraphObject.all(in: Fixture.graph) },
+                overview: { TableGraphOverview(of: $0, in: Fixture.graph) }, simulateImpact: { _ in nil }, routines: source,
+                onReveal: { _ in }, onClose: {}
             ))
         }
     }

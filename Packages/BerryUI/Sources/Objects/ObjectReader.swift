@@ -26,6 +26,9 @@ struct ObjectReader: Sendable {
         /// It waited behind a statement of the person, who ended the wait in
         /// the notice that the window shows meanwhile.
         case waitWasStopped
+        /// It is asked only on a connection of BerryDB's own, and there is
+        /// none.
+        case noConnectionOfItsOwn
     }
 
     var detail: @Sendable (TableRef, Access) async throws -> TableDetail
@@ -43,6 +46,22 @@ struct ObjectReader: Sendable {
     /// The numbers of rows that somebody had counted, from the same store. Nil
     /// where none are kept, or they could not be read.
     var counted: @Sendable (SchemaObject) async -> [Measurements.Kept]? = { _ in nil }
+    /// What the server says of a function, procedure or trigger. Several where
+    /// tables have triggers of one name, and none when it lists none.
+    var routine: @Sendable (SchemaObject, Access) async throws -> [RoutineInfo] = { _, _ in [] }
+    /// The functions, procedures and triggers that use a table or view, from
+    /// BerryDB's own store. Nil where nothing is said about them.
+    var routinesUsing: @Sendable (SchemaObject) async -> StoredRoutines<TableRoutines>? = { _ in nil }
+    /// What the same store has about a function, procedure or trigger.
+    var recorded: @Sendable (SchemaObject) async -> StoredRoutines<RecordedRoutine>? = { _ in nil }
+    /// Where the columns of a view come from. No view is run for it. Nil on an
+    /// engine for which that is not known.
+    /// - Parameter isBehind: the page is that of another view, which reads
+    ///   this one.
+    var sources: @Sendable (_ view: SchemaObject, _ isBehind: Bool, Access) async throws -> ViewColumns? = { _, _, _ in nil }
+    /// The listed tables and views of the database of an object, by references
+    /// without a catalog.
+    var listed: @Sendable (SchemaObject) async -> [TableRef: SchemaObjectKind] = { _ in [:] }
 }
 
 /// The connections that the object tabs of a workspace read on, apart from
@@ -210,10 +229,14 @@ actor ObjectConnections {
 }
 
 extension ObjectReader {
-    /// - Parameter isTransactionOpen: whether the person has a transaction
-    ///   open on the connection of `session`.
+    /// - Parameters:
+    ///   - names: the listed objects, which a name in the text of a routine or
+    ///     the source of a view column can mean.
+    ///   - isTransactionOpen: whether the person has a transaction open on the
+    ///     connection of `session`.
     init(
         session: Session, catalog: SchemaCatalog, connections: ObjectConnections,
+        names: @escaping @MainActor @Sendable () -> [SchemaObject] = { [] },
         isTransactionOpen: @escaping @MainActor @Sendable () -> Bool
     ) {
         let source = Source(session: session, catalog: catalog, connections: connections, isTransactionOpen: isTransactionOpen)
@@ -273,6 +296,43 @@ extension ObjectReader {
                 } shared: {
                     try await $0.isListed(object)
                 }
+            },
+            routine: { object, access in
+                let driver = session.config.driver, database = object.catalog ?? session.config.database, names = await names()
+                let read: @Sendable (any Introspector) async throws -> [RoutineInfo] = {
+                    try await RoutineCatalog.routines(of: object, on: $0, driver: driver, database: database, among: names)
+                }
+                return try await source.read(in: object.catalog, access, apart: read) { try await $0.read(object.catalog, read) }
+            },
+            sources: { object, isBehind, access in
+                // Only the read is bound to the catalog. The references have none.
+                let view = TableRef(database: object.database, name: object.name)
+                let read: @Sendable (any Introspector) async throws -> ViewColumns? = {
+                    try await ($0 as? any ViewColumnReading)?.columns(ofView: view)
+                }
+                // MySQL and MariaDB prepare the text of the view for it, which
+                // waits for the locks on its tables. The connection of the
+                // person's statements waits as long as the server allows, a
+                // year by default
+                // (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout),
+                // and the others give up after seconds. They see the same views
+                // also while a transaction is open, since CREATE, ALTER and
+                // DROP VIEW commit it
+                // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
+                if session.config.driver == .mysql { return try await source.readOnlyApart(in: object.catalog, read) }
+                guard isBehind else {
+                    return try await source.read(in: object.catalog, access, apart: read) { try await $0.read(object.catalog, read) }
+                }
+                // There can be many, which would hold up the person's
+                // statements.
+                guard access == .apart else { throw Refusal.transactionIsOpen }
+                return try await source.readOnlyApart(in: object.catalog, read)
+            },
+            listed: { object in
+                let listed = await names().filter { $0.kind.isRelational && $0.catalog == object.catalog }
+                return Dictionary(
+                    listed.map { (TableRef(database: $0.database, name: $0.name), $0.kind) }, uniquingKeysWith: { first, _ in first }
+                )
             }
         )
     }
@@ -293,6 +353,15 @@ extension ObjectReader {
                 return value
             }
             return try await readShared(access, shared)
+        }
+
+        /// Never on the connection of the person's statements.
+        func readOnlyApart<Value: Sendable>(
+            in database: String?, _ body: @escaping @Sendable (any Introspector) async throws -> Value
+        ) async throws -> Value {
+            guard let value = try await readApart({ try await connections.read(for: session, in: database, body) })
+            else { throw Refusal.noConnectionOfItsOwn }
+            return value
         }
 
         /// Never on the connection of the person's statements.

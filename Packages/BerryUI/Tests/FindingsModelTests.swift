@@ -237,14 +237,14 @@ struct FindingsModelTests {
     @Test func nothingFoundNamesTheChecksThatRan() async {
         let report = FoundThings.report([Finding](), gaps: FoundThings.sqliteGaps), model = await loaded(report)
         #expect(model.sections.isEmpty)
-        #expect(FindingsText.nothing(.open, in: report) == "The 6 checks that ran found nothing.")
+        #expect(FindingsText.nothing(.open, in: report) == "The 8 checks that ran found nothing.")
     }
 
     /// No reading will ever let them run, so nothing failed.
     @Test func whatTheEngineCannotHaveIsNotCountedAsLeftOut() async {
         let coverage = FoundThings.report([Finding](), gaps: FoundThings.sqliteGaps, statistics: nil).coverage
-        #expect(coverage.ran.count == 6 && coverage.unchecked.isEmpty && coverage.notForEngine.count == 7)
-        #expect(FindingWords.coverage(coverage) == ["6 of 6 checks ran."])
+        #expect(coverage.ran.count == 8 && coverage.unchecked.isEmpty && coverage.notForEngine.count == 7)
+        #expect(FindingWords.coverage(coverage) == ["8 of 8 checks ran."])
         #expect(FindingWords.notForEngine(7) == "7 other checks do not apply to this kind of database.")
         #expect(FindingWords.notForEngine(1) == "1 other check does not apply to this kind of database.")
 
@@ -273,8 +273,8 @@ struct FindingsModelTests {
             FindingWords.coverage(FoundThings.report([Finding](), gaps: gaps).coverage, saysWhole: false)
         }
         #expect(lines([]).isEmpty)
-        #expect(lines([FindingGap(check: .indexIdle, reason: .notGiven)]) == ["12 of 13 checks ran."])
-        #expect(lines(FoundThings.sqliteGaps) == ["6 of 6 checks ran."])
+        #expect(lines([FindingGap(check: .indexIdle, reason: .notGiven)]) == ["14 of 15 checks ran."])
+        #expect(lines(FoundThings.sqliteGaps) == ["8 of 8 checks ran."])
     }
 
     /// No gap names what the checks did not get to see.
@@ -283,12 +283,12 @@ struct FindingsModelTests {
         let whole = FoundThings.report(nothing, seesEverything: true), listed = FoundThings.report(nothing, schemas: nil)
         for report in [whole, listed] {
             #expect(FindingWords.coverage(report.coverage).count == 1)
-            #expect(FindingsText.nothing(.open, in: report) == "The 13 checks that ran found nothing.")
+            #expect(FindingsText.nothing(.open, in: report) == "The 15 checks that ran found nothing.")
         }
         let part = FoundThings.report(nothing, seesEverything: false, schemas: ["audit", "shop"]), lines = FindingWords.coverage(part.coverage)
         #expect(lines.count == 3 && lines[1].contains("audit, shop"))
         #expect(lines.last?.contains("may not see every table and view") == true)
-        #expect(FindingsText.nothing(.open, in: part) == "The 13 checks that ran found nothing in what this account sees.")
+        #expect(FindingsText.nothing(.open, in: part) == "The 15 checks that ran found nothing in what this account sees.")
     }
 
     /// An account without a right to any table looks like an empty database.
@@ -667,6 +667,23 @@ struct FindingsModelTests {
         #expect(FindingsText.queriesLeft(part)?.contains("no separate connection") == true)
         // Its reason stands in the line itself.
         #expect(FindingsText.queriesLeft(Self.queries([], read: 0, of: 4, .production)) == nil)
+    }
+
+    // MARK: Tables
+
+    @Test func aFindingAboutAColumnOpensItsTableThere() {
+        var opened: [String] = []
+        @MainActor func open(_ finding: Finding, atColumns: Bool = true) {
+            FindingTableButtons(
+                item: FindingsReport.Item(finding: finding), onReveal: { opened.append($0.name) },
+                onRevealColumn: atColumns ? { opened.append("\($0.name).\($1)") } : nil, onOpenSQL: { _ in }
+            ).openTable()
+        }
+        open(FoundThings.nearLimit("orders"))
+        open(FoundThings.withoutKey("logs"))
+        open(FoundThings.repeated("orders_note", of: "orders", by: "orders_note_day"))
+        open(FoundThings.nearLimit("orders"), atColumns: false)
+        #expect(opened == ["orders.id", "logs", "orders", "orders"])
     }
 
     // MARK: Room

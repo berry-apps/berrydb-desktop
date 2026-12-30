@@ -204,6 +204,21 @@ struct WorkspaceScreenModuleTests {
         #expect(try countedTables(of: workspace)?[orders]?.map(\.number) == [rows])
     }
 
+    /// What it shows of the names counts as shown in an export as well.
+    @Test func aModuleSaysWhichNamesItsScreensShow() {
+        let former = WorkspaceScreens.annotations
+        defer { WorkspaceScreens.annotations = former }
+        let field = SchemaAnnotation.Field(rawValue: "of_the_module"), counted = SchemaAnnotation.Field(rawValue: "counted_by_the_module")
+        WorkspaceScreens.annotations = SchemaAnnotation.Screens(
+            fields: [field], fieldsWithRowValues: [counted], kinds: ["of_the_module": [.description]]
+        )
+        let entry = SchemaAnnotation(
+            place: SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "orders", kind: "table")), field: field, value: "Blue",
+            state: .confirmed, source: .person, changedAt: Date(timeIntervalSince1970: 0)
+        )
+        #expect(entry.isShown(by: WorkspaceScreens.annotations) && !entry.isShown(by: SchemaAnnotation.Screens()))
+    }
+
     @Test func aScreenReviewsComments() async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).sqlite")

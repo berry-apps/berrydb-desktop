@@ -1,3 +1,4 @@
+import BerryGraph
 import BerryLicense
 import SwiftUI
 
@@ -94,7 +95,13 @@ public struct WorkspaceScreen: Identifiable {
 /// The screens every workspace offers.
 @MainActor
 public enum WorkspaceScreens {
-    public static private(set) var all: [WorkspaceScreen] = [.schemaBaseline]
+    public static private(set) var all: [WorkspaceScreen] = [.schemaBaseline, .routines]
+
+    /// Which names, descriptions and other entries of a database the added
+    /// screens show, beside those that the workspace shows itself. An export
+    /// asks before it writes one that has no screen. A window reads this when
+    /// it opens, so it is set before the first one does.
+    public static var annotations = SchemaAnnotation.Screens()
 
     /// Adds a screen. The menus do not watch the list, so this is called
     /// before the first window opens.
@@ -138,6 +145,21 @@ extension WorkspaceScreen {
         screen.menuTitle = L("Schema Baseline…")
         screen.subtitle = L("What changed since the schema was pinned")
         screen.action = "schema_baseline"
+        screen.staysInMainWindow = true
+        return screen
+    }
+    /// The functions, procedures and triggers of the open connection.
+    @MainActor static var routines: WorkspaceScreen {
+        var screen = WorkspaceScreen(
+            id: routinesID, title: L("Routines"), systemImage: "function", menu: .database,
+            isEnabled: { $0.session != nil && $0.intelligenceEntitled },
+            onOpen: { _ in },
+            facts: { $0.routinesModel.facts },
+            content: { viewModel, _, close in AnyView(RoutinesScreen(workspace: viewModel, onClose: close)) }
+        )
+        screen.menuTitle = L("Routines…")
+        screen.subtitle = L("Functions, procedures and triggers, and the tables they use")
+        screen.action = "routines"
         screen.staysInMainWindow = true
         return screen
     }

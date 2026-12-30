@@ -45,7 +45,7 @@ enum ProductionCheckText {
 
     /// Where nothing but the statements themselves keeps the database as it
     /// is, they are named.
-    private static func connection(_ driver: DriverID) -> String {
+    static func connection(_ driver: DriverID) -> String {
         if driver.enforcesReadOnlyMode { return L("It uses a connection of its own, in read-only mode.") }
         return driver == .sqlserver
             ? L("SQL Server has no read-only mode for a connection. BerryDB sends SELECT statements that read the catalog, and statements such as SET that apply only to its own connection.")
@@ -133,22 +133,9 @@ struct ProductionCheckFrame<Content: View>: View {
 
     private var reading: some View {
         let step = check.progress
-        return VStack(spacing: BerryTheme.Space.md) {
-            Group {
-                if let step, step.done < step.total {
-                    ProgressView(value: Double(step.done), total: Double(max(step.total, 1)))
-                } else {
-                    ProgressView()
-                }
-            }
-            .progressViewStyle(.linear)
-            .accessibilityLabel(ProductionCheckText.progress(step))
-            Text(verbatim: ProductionCheckText.progress(step)).monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
-            Button(L("Stop")) { check.stop() }
-        }
-        .frame(maxWidth: 360)
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return StoppableProgress(
+            text: ProductionCheckText.progress(step), done: step.flatMap { $0.done < $0.total ? $0.done : nil }, total: step?.total ?? 0
+        ) { check.stop() }
     }
 }
 

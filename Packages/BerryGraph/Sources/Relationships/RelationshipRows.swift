@@ -14,8 +14,10 @@ public struct RelationshipRows: Sendable {
     public let marks: RelationshipCheck.Marks?
     private let tables: SchemaSnapshot
 
-    init(_ key: ForeignKeyConstraint, in snapshot: SchemaSnapshot) {
-        tables = snapshot.only([key.source, key.target])
+    /// - Parameter schema: made once for many relationships, since that goes
+    ///   through all its tables.
+    init(_ key: ForeignKeyConstraint, in schema: AnnotatedSchema) {
+        tables = schema.only([key.source, key.target])
         self.key = key
         reading = RelationshipCheck.reading(of: key, in: tables)
         hasIndex = tables.hasIndex(for: key)
@@ -23,31 +25,29 @@ public struct RelationshipRows: Sendable {
     }
 
     /// Of one that no foreign key declares.
-    public init(_ subject: RelationshipSubject, in snapshot: SchemaSnapshot) { self.init(subject.key, in: snapshot) }
+    public init(_ subject: RelationshipSubject, in snapshot: SchemaSnapshot) { self.init(subject.key, in: AnnotatedSchema(snapshot)) }
 
     /// Of the foreign key at `place`, as after a finding about a key that is
-    /// off. Nil for any other constraint, and for one that is not there.
+    /// off. Nil for any other constraint, for one that is not there, and where
+    /// several keys without a name stand there that do not refer to the same.
     public init?(ofKeyAt place: SchemaAnnotation.Place, in snapshot: SchemaSnapshot) {
-        let owner = place.owner, own = snapshot.only([TableRef(database: owner.database, name: owner.name)])
+        let schema = AnnotatedSchema(snapshot), owner = place.owner
+        let own = schema.only([TableRef(database: owner.database, name: owner.name)])
         let keys = GraphReader.StoredDiagram(of: own).model.relationships.map(\.constraint)
-        guard let key = keys.first(where: { .constraint($0.name, columns: $0.pairs.map(\.column), of: owner) == place }), key.isTargetKnown else {
-            return nil
-        }
-        self.init(key, in: snapshot)
+        let here = keys.filter { .constraint($0.name, columns: $0.pairs.map(\.column), of: owner) == place }
+        guard let key = here.first, key.isTargetKnown, here.allSatisfy({ $0.target == key.target && $0.pairs == key.pairs }) else { return nil }
+        self.init(key, in: schema)
     }
 
     /// - Parameter result: of `reading`, so far or in the end.
     public func check(_ result: ReadingResult) -> RelationshipCheck { RelationshipCheck(key, result, in: tables) }
 
     /// The key whose values are looked for, as the catalog spells it.
-    var parentKey: ParentKey? { reading?.measures.lazy.compactMap(\.parentKey).first }
+    var parentKey: ParentKey? { reading?.parentKey }
 
     /// What its numbers are of: the columns and their target, as the catalog
     /// spells them. Nil when the target is not known.
-    public var subject: RelationshipSubject? {
-        guard let reading, let parentKey else { return RelationshipSubject(key) }
-        return RelationshipSubject(parentKey, of: reading.table)
-    }
+    public var subject: RelationshipSubject? { reading?.subject ?? RelationshipSubject(key) }
 
     /// Selects the rows that have a value without a match in the other table.
     /// Nil where they cannot be compared by equality.
@@ -65,9 +65,24 @@ public struct RelationshipRows: Sendable {
     }
 }
 
+extension SchemaAnnotation.Place {
+    /// Whether it is that of a constraint without a name, as SQLite has them
+    /// for all its foreign keys. Several can stand there, and only what they
+    /// refer to tells them apart.
+    package var isOfUnnamedConstraint: Bool { isPart && referringColumns != nil }
+}
+
 extension ReadingMeasure {
     /// Nil for a measure of the table alone.
     var parentKey: ParentKey? { if case .withoutParent(let key) = self { key } else { nil } }
+}
+
+extension TableReading {
+    /// Of the relationship that it checks. Nil where it checks none.
+    fileprivate var parentKey: ParentKey? { measures.lazy.compactMap(\.parentKey).first }
+
+    /// In the spelling of the catalog.
+    var subject: RelationshipSubject? { parentKey.map { RelationshipSubject($0, of: table) } }
 }
 
 extension RelationshipSubject {
@@ -77,14 +92,5 @@ extension RelationshipSubject {
             table: SchemaObjectKey(database: table.database, name: table.name, kind: SchemaObjectKind.table.rawValue), columns: key.columns,
             target: RelationshipTarget(table: key.parent, columns: key.key)
         )
-    }
-}
-
-extension SchemaSnapshot {
-    /// These tables and views alone, by the names that it has for them.
-    func only(_ tables: [TableRef]) -> SchemaSnapshot {
-        let schema = AnnotatedSchema(self)
-        let objects = Set(tables).compactMap(schema.tableOrView)
-        return SchemaSnapshot(engine: engine, version: version, readAt: readAt, schemas: schemas, objects: objects, facts: facts)
     }
 }

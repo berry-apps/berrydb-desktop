@@ -127,7 +127,7 @@ struct PlanComparisonViewTests {
         }
         for problem in [
             PlanComparisonReading.Problem.engines("PostgreSQL", "MySQL"), .tooLarge, .plan(.shown, .damaged), .plan(.shown, .unknownFile),
-            .plan(.shown, .tooLarge), .plan(.shown, .noSteps),
+            .plan(.shown, .tooLarge), .plan(.shown, .noSteps), .plan(.shown, .missing),
         ] {
             #expect(english.problem(problem).title != vietnamese.problem(problem).title)
         }
@@ -230,6 +230,30 @@ struct PlanComparisonViewTests {
         unlicensed.maySave = false
         #expect(outcome(unlicensed, plan()) == .notSaved(.featureUnavailable))
         #expect(try store.savedPlans().isEmpty)
+    }
+
+    @Test func aSaveWithoutItsPlanSaysSo() async throws {
+        let store = try BerryStore(path: ":memory:")
+        let save = QueryReplaySnapshotRecord(
+            profileID: UUID(), queryHash: "x", sql: Self.sql, ts: Date(timeIntervalSince1970: 1), durationMS: 0, note: "before", isPlanOnly: true
+        )
+        try store.saveQueryReplaySnapshot(save)
+        let model = SavedPlansModel(openStore: { store })
+        model.load()
+        #expect(model.records.map(\.note) == ["before"])
+
+        model.selectedID = save.id
+        await model.reading?.value
+        guard case .failure(let problem) = model.shown?.content else {
+            Issue.record("a plan was opened")
+            return
+        }
+        #expect(problem == .missing)
+        #expect(PlanComparisonText.problem(problem) == "This plan is no longer kept.")
+
+        model.toDelete = save.id
+        model.delete()
+        #expect(model.records.isEmpty && model.shown == nil)
     }
 
     /// Opened from the file of the store again, as after a restart.

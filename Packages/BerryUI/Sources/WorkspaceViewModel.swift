@@ -322,10 +322,13 @@ public final class WorkspaceViewModel {
     public private(set) var objects: [SchemaObject] = [] {
         didSet {
             guard objects != oldValue else { return }
+            objectsByName = nil
             nameSearch = ObjectSearch(objects, given: nameSearch.given)
             if objects.isEmpty { forgetGivenNames() }
         }
     }
+    /// `objects` by their exact name, for a history that asks for each card.
+    @ObservationIgnored private var objectsByName: [String: [SchemaObject]]?
     /// Finds `objects` by name for the sidebar and Quick Open.
     var nameSearch = ObjectSearch()
     @ObservationIgnored var givenNamesSource: GivenNamesSource?
@@ -601,6 +604,27 @@ public final class WorkspaceViewModel {
     /// Those of the object tabs. Apart from the one of the diagrams, which
     /// closes with the last diagram. Replaced by tests.
     @ObservationIgnored var objectConnections = ObjectConnections()
+    /// One read-only connection per open session for its routines, apart from
+    /// the catalog connection: their texts can take minutes. Replaced by tests.
+    @ObservationIgnored var routineConnections = MetadataConnections(isReadOnly: true, stopsAfterFailure: true)
+    /// Shared with every window on the same store, so that the app reads the
+    /// routines of one connection at a time.
+    @ObservationIgnored private(set) var routineHarvest: RoutineHarvest?
+    /// The readings of this window that are not over.
+    var routineReadings: [UUID: Task<RoutineReadingOutcome, Never>] = [:]
+    /// How the last one of the whole list ended that sent something. One that
+    /// read it counts for every window on the connection.
+    var routineOutcome: RoutineReadingOutcome?
+    var routineRefresh: RoutineRefresh?
+    /// Moves when a reading has ended, in any window on the connection, and
+    /// when the texts were deleted.
+    var routinesRevision = 0
+    @ObservationIgnored var routineLoad: RoutineLoad?
+    /// What `showRoutines(at:)` was asked for, until the screen has taken it.
+    var routinesTable: TableRef?
+    /// The one function, procedure or trigger whose changes the schema history
+    /// shows. Kept like `timelineObject`; one of the two is nil.
+    var routineOfHistory: RoutineID?
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -635,6 +659,11 @@ public final class WorkspaceViewModel {
     public internal(set) var annotationsRevision = 0 {
         didSet { readGivenNames(again: true) }
     }
+    /// Moves when columns or relationships of the active profile were counted in
+    /// the rows, in any window, see `takeRowsCounted`.
+    var measurementsRevision = 0
+    /// Whether something was counted that the findings do not have yet.
+    @ObservationIgnored var hasLateCount = false
     /// When the stored statistics of the active profile were read. Views that
     /// show them read them again when it moves.
     private(set) var statisticsReadAt: Date?
@@ -652,6 +681,8 @@ public final class WorkspaceViewModel {
     /// Asks the person about names and descriptions; a test answers here
     /// instead.
     @ObservationIgnored var annotationQuestions = AnnotationQuestions()
+    /// What the added screens show of them; a test names others here.
+    @ObservationIgnored var annotationScreens = WorkspaceScreens.annotations
     /// Names of a database that the connection opened before, as long as the
     /// person has not answered.
     var formerAnnotations: FormerAnnotations?
@@ -691,6 +722,9 @@ public final class WorkspaceViewModel {
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
     public internal(set) var schemaCheck: SchemaCheckNote?
+    /// Whether that check left out the routines, which this kind of database
+    /// has: they are read later and less often than the tables.
+    var isSchemaCheckWithoutRoutines = false
     /// The baseline of the active profile and how its last check ended, and
     /// when the schema differed from it, the latest first.
     var pinnedSchema: SchemaBaseline?
@@ -709,6 +743,11 @@ public final class WorkspaceViewModel {
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
+    /// When this window last asked for a pass.
+    @ObservationIgnored private var schemaPassAskedAt = Date.distantPast
+    /// The line can be in the making twice at once: the last time that began,
+    /// and the one on screen.
+    @ObservationIgnored private var schemaCheckTurns = (begun: 0, shown: 0)
     /// When a statement of this window last changed the schema.
     @ObservationIgnored private var changedSchemaAt: Date?
     /// The transaction in which it did is still open, so that no other
@@ -806,9 +845,28 @@ public final class WorkspaceViewModel {
         wireSinks()
         wireHarvest()
         guard let store else { return }
+        Self.eraseDeletedContent(of: store)
         Task { [weak self] in
             await self?.loadSeals()
             Self.moveSavedSecrets(of: store)
+        }
+    }
+
+    private static var hasStartedErasing = false
+
+    /// Once in a run of the app, when the first window has long been there. It
+    /// gives way to every write, so it is tried again, each time after a longer
+    /// pause: what it copied until then is lost.
+    private static func eraseDeletedContent(of store: BerryStore) {
+        guard !hasStartedErasing else { return }
+        hasStartedErasing = true
+        Task.detached(priority: .utility) {
+            var pause = 30
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .seconds(pause))
+                guard store.eraseDeletedContent() else { return }
+                pause = min(pause * 2, 3_600)
+            }
         }
     }
 
@@ -890,6 +948,7 @@ public final class WorkspaceViewModel {
             onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) },
             onBaselineChecked: { [weak self] profileID in await self?.noteBaselineChecked(profileID) }, passGate: passGate
         )
+        routineHarvest = windowsOnTheStore.compactMap(\.routineHarvest).first ?? RoutineHarvest(store: store)
     }
 
     /// A pass was requested for a profile with no open session; the
@@ -902,13 +961,19 @@ public final class WorkspaceViewModel {
         // The pass is of this window, and the others show the same schema.
         let others = windowsOnTheStore.filter { $0 !== self && $0.schemaProfileID == profileID }
         for other in others { other.rulesRevision += 1 }
-        await reloadSchemaStatus()
+        await recountSchemaChanges(of: session, profileID: profileID)
         // The rules have what the columns lack, such as the length of a type.
         for window in [self] + others { await window.compareKeptChecks() }
-        // The line about the check was written before the rules were read.
+    }
+
+    /// The line about the check is written before the rules and the routines
+    /// are read.
+    func recountSchemaChanges(of session: Session, profileID: UUID) async {
+        await reloadSchemaStatus()
         switch schemaCheck {
-        case .unchanged, .changed: await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
-        case .recorded, .notChecked, nil: break
+        case .unchanged, .changed, .recorded:
+            await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
+        case .notChecked, nil: break
         }
     }
 
@@ -977,6 +1042,7 @@ public final class WorkspaceViewModel {
         let details = closeObjectsOfWindow()
         // Insights has no window of its own.
         relationshipRows.close()
+        let routines = closeRoutines()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -989,6 +1055,7 @@ public final class WorkspaceViewModel {
             await operations?.value
             await diagrams?.closeAll()
             await details?.closeAll()
+            await routines.value
             await readOnly.closeAll()
             await plans.closeAll()
             await end?()
@@ -1004,6 +1071,8 @@ public final class WorkspaceViewModel {
     private func endOfSession() -> @Sendable () async -> Void {
         closeTunnel()
         productionCheck.forget()
+        productionRoutines.forget()
+        routinesModel.forgetHits()
         guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
@@ -1147,6 +1216,8 @@ public final class WorkspaceViewModel {
     /// closes their catalog connections, once the teardowns of closed ones,
     /// which close theirs, are done.
     static func closeMetadataConnections(of workspaces: [WorkspaceViewModel]) async {
+        // First, since the time is limited and a close below can take all of it.
+        for workspace in workspaces { workspace.cancelRoutineReadings() }
         for teardown in Array(closingWorkspaces.values) { await teardown.value }
         for workspace in workspaces {
             workspace.statisticsRefresh?.cancel()
@@ -1158,6 +1229,7 @@ public final class WorkspaceViewModel {
             await workspace.closeOperationMonitor()?.value
             await workspace.diagramConnections.closeAll()
             await workspace.objectConnections.closeAll()
+            await workspace.closeRoutines().value
         }
     }
 
@@ -1519,8 +1591,12 @@ public final class WorkspaceViewModel {
     /// `opened`, the connection the editor started from: another window can
     /// have learned more since.
     func saveEdited(profile: ConnectionProfile, secrets: ConnectionSecrets, opened: ConnectionProfile? = nil) async -> Bool {
-        var mayTurnOff = false
-        if let saved = savedProfile(id: profile.id), saved.asksForOwner, !profile.asksForOwner {
+        var mayTurnOff = false, profile = profile
+        let saved = savedProfile(id: profile.id)
+        // Another window can have turned the texts on since the form opened.
+        // They would be deleted, and nobody turned them off here.
+        if opened?.keepsRoutineTexts == false, saved?.keepsRoutineTexts == true { profile.keepsRoutineTexts = true }
+        if let saved, saved.asksForOwner, !profile.asksForOwner {
             // On a Mac account without a password the check cannot succeed. It
             // is on there only because the strictest protection stands in.
             let isStandIn = (try? store?.connectionProfile(id: profile.id))?.asksForOwner == false
@@ -1575,7 +1651,12 @@ public final class WorkspaceViewModel {
             let standIn = before.flatMap { $0.isProtectionSealed ? nil : $0.stored.withStrictProtection }
             let keepsProtection = standIn.map { edited.hasProtection(of: $0) } ?? false
             if keepsProtection, let before { profile = profile.withProtection(of: before.stored) }
-            try store?.save(profile, sealingProtection: !keepsProtection, key: key)
+            // The store deletes the texts of the routines with the setting,
+            // so that comes last: a save that is taken back keeps them.
+            let endsTexts = before?.stored.keepsRoutineTexts == true && !profile.keepsRoutineTexts
+            var first = profile
+            if endsTexts { first.keepsRoutineTexts = true }
+            try store?.save(first, sealingProtection: !keepsProtection, key: key)
             afterCopyingSecrets(of: profile.id) { [self] in
                 var typed = secrets
                 var leftOver: [KeychainService.SecretKind]?
@@ -1587,7 +1668,7 @@ public final class WorkspaceViewModel {
                 }
                 let known = wasChanged ? nil : before?.stored
                 let isStored = storeSecrets(typed, of: profile, replacing: known, removing: leftOver)
-                if !isStored { takeBack(before) }
+                if !isStored { takeBack(before) } else if endsTexts { stopKeepingTexts(of: profile.id, key: key) }
             }
             reloadProfilesEverywhere()
         } catch {
@@ -1605,6 +1686,15 @@ public final class WorkspaceViewModel {
     func reloadProfilesEverywhere() {
         reloadProfiles()
         for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.reloadProfiles() }
+    }
+
+    private func stopKeepingTexts(of id: UUID, key: SymmetricKey?) {
+        do {
+            try store?.updateConnection(id: id, key: key) { $0.keepsRoutineTexts = false }
+            reloadProfilesEverywhere()
+        } catch {
+            storeError = error.localizedDescription
+        }
     }
 
     /// Stores `before` again as it was, unless the connection was deleted
@@ -1805,7 +1895,7 @@ public final class WorkspaceViewModel {
     /// be listed, no pass runs.
     public func refreshSchemaAndWait(harvestReason: HarvestReason = .userAction) async {
         await catalog?.invalidate()
-        let pass = try? await listObjectsAndStartPass(harvestReason: harvestReason)
+        let pass = try? await listObjectsAndStartPass(harvestReason: harvestReason, routines: harvestReason == .ownDDL ? .changed : .asked)
         let profileID = schemaProfileID
         try? await refreshCollections()
         guard let pass else { return }
@@ -1851,10 +1941,12 @@ public final class WorkspaceViewModel {
     }
 
     func reloadProfiles() {
+        let keptTexts = openProfile?.keepsRoutineTexts
         if let store, let saved = try? store.sealedConnections(key: seals.keyAtHand) {
             profiles = saved.map(\.profile)
             changedProtections = Set(saved.filter { !$0.isProtectionSealed }.map(\.stored.id))
         }
+        if let keptTexts, let keepsTexts = openProfile?.keepsRoutineTexts, keptTexts != keepsTexts { forgetRoutineTexts() }
         tightenOpenSession()
     }
 
@@ -1864,6 +1956,7 @@ public final class WorkspaceViewModel {
     private func tightenOpenSession() {
         guard let saved = openProfile?.protection else { return }
         openSession?.tightenProtection(by: saved)
+        if isSchemaReadOff { cancelRoutineReadings() }
     }
 
     /// A file a saved profile connects with that can no longer be opened. The
@@ -3058,12 +3151,14 @@ public final class WorkspaceViewModel {
     /// refresh requested from the UI, or one after a statement of this
     /// workspace changed the schema.
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
-        _ = try await listObjectsAndStartPass(harvestReason: harvestReason)
+        _ = try await listObjectsAndStartPass(harvestReason: harvestReason, routines: harvestReason == .ownDDL ? .changed : .opened)
     }
 
     /// The pass runs in the task it returns, which says whether it completed.
     /// Nil without a connection that lists objects.
-    private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Bool, Never>? {
+    private func listObjectsAndStartPass(
+        harvestReason: HarvestReason, routines: RoutineReadingReason
+    ) async throws -> Task<Bool, Never>? {
         guard let catalog else { return nil }
         if harvestReason == .ownDDL {
             noteOwnSchemaChange()
@@ -3076,7 +3171,7 @@ public final class WorkspaceViewModel {
             throw error
         }
         // Never blocks or fails the refresh.
-        let pass = Task { await harvestGraph(reason: harvestReason) }
+        let pass = Task { await harvestGraph(reason: harvestReason, routines: routines) }
         Task { await generateDailyReview(after: pass) }
         return pass
     }
@@ -3196,6 +3291,7 @@ public final class WorkspaceViewModel {
     func deleteStoredSchema() async {
         guard isSchemaReadOff, let profileID = schemaProfileID, let store else { return }
         await harvestCoordinator?.cancel(profileID: profileID)
+        await routineHarvest?.cancel(profileID: profileID)
         do {
             try await Task.detached(priority: .userInitiated) { try store.deleteSchemaGraph(profileID: profileID) }.value
         } catch {
@@ -3217,13 +3313,14 @@ public final class WorkspaceViewModel {
     public func harvestGraphNow(reason: HarvestReason = .userAction) async { _ = await harvestGraph(reason: reason) }
 
     /// Whether the pass completed, with or without a change, and its session is
-    /// still open.
-    func harvestGraph(reason: HarvestReason) async -> Bool {
+    /// still open. The routines are read after it, and not waited for.
+    func harvestGraph(reason: HarvestReason, routines: RoutineReadingReason = .opened) async -> Bool {
         guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = schemaProfileID,
               let harvestCoordinator else { return false }
         graphHarvests += 1
         defer { graphHarvests -= 1 }
         schemaReads[session.id, default: 0] += 1
+        schemaPassAskedAt = Date()
         let outcome = await harvestCoordinator.request(reason, for: profileID, place: graphPlace)
         // What this reading found can have been done by statements that were
         // not logged.
@@ -3235,6 +3332,7 @@ public final class WorkspaceViewModel {
         guard !isClosed, self.session?.id == session.id else { return false }
         await noteSchemaCheck(outcome, session: session, profileID: profileID)
         guard !isClosed, self.session?.id == session.id else { return false }
+        readRoutines(routines, after: outcome)
         switch outcome {
         case .updated, .unchanged:
             if case .updated = outcome {
@@ -3260,7 +3358,7 @@ public final class WorkspaceViewModel {
     /// line above the object list counts. Read before the object list, so no
     /// pass of this session can have run yet.
     private func beginSchemaCheck(for session: Session) async {
-        schemaCheck = nil
+        (schemaCheck, isSchemaCheckWithoutRoutines) = (nil, false)
         schemaBaseline = nil
         isSchemaChangeOpen = false
         await reloadSchemaBaseline()
@@ -3293,7 +3391,8 @@ public final class WorkspaceViewModel {
     /// changes, and so does a stored schema that cannot be read.
     private func noteSchemaCheck(_ outcome: HarvestOutcome, session: Session, profileID: UUID) async {
         guard let store, let baseline = schemaBaseline, baseline.sessionID == session.id else { return }
-        let since = baseline.checkedAt
+        schemaCheckTurns.begun += 1
+        let since = baseline.checkedAt, turn = schemaCheckTurns.begun
         let note: SchemaCheckNote = await Task.detached(priority: .userInitiated) {
             let reader = GraphReader(store: store)
             do {
@@ -3313,21 +3412,42 @@ public final class WorkspaceViewModel {
                     if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
                     let marks = recorded.filter { $0.at > since }
                     guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
-                    let count = marks.reduce(0) { $0 + $1.itemCount }
+                    let count = marks.reduce(0) { $0 + $1.itemCount + $1.routineCount }
                     return .changed(count: count, since: since, firstChangeID: firstChangeID)
                 }
             } catch {
                 return .notChecked(.failed(nil))
             }
         }.value
-        guard self.session?.id == session.id else { return }
-        schemaCheck = note
+        let isWithoutRoutines = await leavesOutRoutines(note, of: session, profileID: profileID)
+        // One that began later has read what is stored now.
+        guard self.session?.id == session.id, turn > schemaCheckTurns.shown else { return }
+        schemaCheckTurns.shown = turn
+        (schemaCheck, isSchemaCheckWithoutRoutines) = (note, isWithoutRoutines)
+    }
+
+    /// Whether no routines were read since this window last asked for a pass,
+    /// or that reading failed.
+    private func leavesOutRoutines(_ note: SchemaCheckNote, of session: Session, profileID: UUID) async -> Bool {
+        guard let store, session.connection.introspector is any RoutineReading else { return false }
+        let read = try? await Task.detached(priority: .userInitiated) { () throws -> (at: Date?, isCounted: Bool) in
+            let readAt = try store.schemaGraphState(profileID: profileID)?.routinesCheckedAt
+            guard case let .changed(_, since, _) = note else { return (readAt, false) }
+            let marks = try GraphReader(store: store).changeMarks(profileID: profileID)
+            return (readAt, marks.contains { $0.at > since && $0.routineCount > 0 })
+        }.value
+        guard let read else { return true }
+        // Changes of routines in the count were found by reading them, in this
+        // window or in another one.
+        if read.isCounted { return false }
+        // A date is stored in milliseconds.
+        return hasFailedToReadRoutines || (read.at ?? .distantPast).addingTimeInterval(0.001) < schemaPassAskedAt
     }
 
     /// Opens the schema history at one recorded change.
     public func openSchemaHistory(at changeID: Int64) {
         openTool(.timeline)
-        timelineObject = nil
+        (timelineObject, routineOfHistory) = (nil, nil)
         timelineStartSerial += 1
         timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
     }
@@ -3339,12 +3459,12 @@ public final class WorkspaceViewModel {
         intelligenceEntitled && session?.profileID != nil && databaseWorkspaceTarget == nil && isOfProfileDatabase(object)
     }
 
-    private func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
+    func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
 
     /// Opens the schema history of one table or view.
     func openSchemaHistory(of object: SchemaObject) {
         openTool(.timeline)
-        timelineObject = SchemaObjectKey(object)
+        (timelineObject, routineOfHistory) = (SchemaObjectKey(object), nil)
     }
 
     /// Reads the profile's change time and hint off the main actor and
@@ -3459,7 +3579,9 @@ public final class WorkspaceViewModel {
     private func schemaScopeSaved(profileID: UUID) async {
         guard schemaProfileID == profileID else { return }
         await publishGraphChange(profileID: profileID)
-        await harvestGraphNow()
+        // Those of a schema that was just added are not known, however lately
+        // the others were read.
+        _ = await harvestGraph(reason: .userAction, routines: .changed)
     }
 
     /// Before a connection of another family opens.
@@ -3505,9 +3627,11 @@ public final class WorkspaceViewModel {
         dropLoadedGraphs()
         tableFindings = nil
         productionCheck.forget()
+        productionRoutines.forget()
+        routinesModel.forgetHits()
         graphChangedAt = nil
         (storedSchema, statisticsReadAt, statisticsFailedAt) = (nil, nil, nil)
-        schemaCheck = nil
+        (schemaCheck, isSchemaCheckWithoutRoutines) = (nil, false)
         schemaBaseline = nil
         (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
         timelineStart = nil
@@ -3520,6 +3644,7 @@ public final class WorkspaceViewModel {
         closeDiagramLoaders()
         let diagrams = diagramConnections
         let details = objectConnections
+        let routines = closeRoutines(of: sessionID)
         let readOnly = readOnlyConnections
         let plans = planRouter
         closingGraphWork = Task.detached {
@@ -3534,6 +3659,7 @@ public final class WorkspaceViewModel {
             await accounts.close(sessionID: sessionID)
             await diagrams.close(sessionID: sessionID)
             await details.close(sessionID: sessionID)
+            await routines.value
             await readOnlyClosed
             await plansClosed
         }
@@ -3633,17 +3759,23 @@ public final class WorkspaceViewModel {
     /// Opens the table or view that a finding, the graph or an answer of the
     /// assistant names, or says why it cannot. Asked for in a tab with a window
     /// of its own, both happen there, since the main window can be closed.
-    public func reveal(_ key: SchemaObjectKey) {
-        open(from: detachedWindows.keyTabID ?? "") { show(key) }
+    /// - Parameter column: what it is asked for. The details of the table open
+    ///   instead of its rows, with this column in sight and marked. One that the
+    ///   table does not have any more is passed over.
+    public func reveal(_ key: SchemaObjectKey, column: String? = nil) {
+        open(from: detachedWindows.keyTabID ?? "") { show(key, column: column) }
     }
 
-    private func show(_ key: SchemaObjectKey) {
+    private func show(_ key: SchemaObjectKey, column: String?) {
+        func open(_ object: SchemaObject) {
+            if let column { showObject(object, at: .overview, column: column) } else { select(object) }
+        }
         let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
         if let object = named.first(where: { $0.database == key.database }) {
-            select(object)
+            open(object)
         } else if key.database == nil, let object = named.first {
             // A query plan names its table without the schema.
-            if named.count == 1 { select(object) } else {
+            if named.count == 1 { open(object) } else {
                 quickActionError = L("\(named.count) schemas have a table named “\(key.name)”, and the finding does not say which one it is about. Open it in the sidebar.")
             }
         } else {
@@ -3874,6 +4006,7 @@ public final class WorkspaceViewModel {
     private func dropLoadedGraphs() {
         loadedGraphs = [:]
         findingChecks = nil
+        routineLoad = nil
     }
 
     /// The schema history's marks: the passes that changed the stored schema,
@@ -3973,7 +4106,17 @@ public final class WorkspaceViewModel {
     /// The object of the sidebar that a schema change is about, or nil when
     /// the database no longer lists it, or another database is listed.
     func listedObject(_ changed: SchemaObjectKey) -> SchemaObject? {
-        objects.first { SchemaObjectKey($0) == changed && isOfProfileDatabase($0) }
+        listedObjects(named: changed.name).first { SchemaObjectKey($0) == changed }
+    }
+
+    /// The objects with exactly this name in the list, of the database that
+    /// is saved in the connection.
+    func listedObjects(named name: String) -> [SchemaObject] {
+        // Read each time, so that a view hears of another list.
+        let objects = self.objects
+        let byName = objectsByName ?? Dictionary(grouping: objects, by: \.name)
+        objectsByName = byName
+        return (byName[name] ?? []).filter(isOfProfileDatabase)
     }
 
     // MARK: - Tabs
@@ -5356,9 +5499,11 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private(set) lazy var findingsModel = newFindingsModel()
     @ObservationIgnored let relationshipChecks = RelationshipChecks()
     /// The check in Insights.
-    @ObservationIgnored private(set) lazy var relationshipRows = newRelationshipRows()
+    @ObservationIgnored private(set) lazy var relationshipRows = newInsightsRows()
     /// The one reading of a production database.
     @ObservationIgnored private(set) lazy var productionCheck = ProductionCheck { [weak self] in _ = try await self?.checkOnce() }
+    @ObservationIgnored private(set) lazy var routinesModel = makeRoutinesModel()
+    @ObservationIgnored private(set) lazy var productionRoutines = makeProductionRoutines()
     /// What the other tools have on the screen.
     @ObservationIgnored var toolScreens = ToolScreens()
     /// Asks before unsaved work is lost; a test answers here instead.
@@ -5437,7 +5582,7 @@ public final class WorkspaceViewModel {
         // change, not where the line above the object list last sent it.
         if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {
-            if kind == .timeline { timelineObject = nil }
+            if kind == .timeline { (timelineObject, routineOfHistory) = (nil, nil) }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
@@ -5656,6 +5801,10 @@ public final class WorkspaceViewModel {
             closeSchemaCompare()
         case .screen(WorkspaceScreen.schemaBaselineID):
             closeSchemaBaseline()
+        case .screen(WorkspaceScreen.routinesID):
+            routinesModel.reset()
+            // Nobody could stop it or see that it goes on.
+            productionRoutines.stop()
         case .tool(.statements):
             closeStatementList()
         case .diagram(let state):
@@ -5727,6 +5876,7 @@ public final class WorkspaceViewModel {
         usersModel.load(from: nil)
         findingsModel.reset()
         relationshipRows.reset()
+        routinesModel.reset()
         closeProcessList()
         closeSchemaCompare()
         closeSchemaBaseline()

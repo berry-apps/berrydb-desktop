@@ -429,6 +429,7 @@ let package = Package(
             name: "BerryStore",
             dependencies: [
                 "BerryAppGroup",
+                "BerryCore",
                 "BerryDriverKit",
                 "CSQLiteVec",
                 .product(name: "GRDB", package: "GRDB.swift"),
