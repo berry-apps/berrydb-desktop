@@ -46,7 +46,7 @@ struct HarvestPassGateTests {
 
         // The second pass starts after the first wrote every definition, so it
         // lists the catalog and reads none.
-        #expect(fake.calls.map(\.name) == ["token", "summaries", "relations", "details", "token", "summaries", "relations"])
+        #expect(fake.calls.map(\.name) == ["token", "relations", "summaries", "details", "token", "relations", "summaries"])
     }
 
     /// Dropping a dead catalog connection can take a while, when the peer is

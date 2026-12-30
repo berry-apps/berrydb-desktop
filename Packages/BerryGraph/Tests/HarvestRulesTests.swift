@@ -184,6 +184,35 @@ struct HarvestRulesTests {
         #expect(marks.map(\.added) == [0, 2])
     }
 
+    /// The driver has read a part of the rules when the table is dropped, and
+    /// gives that part. A change that the rest of the read finds is recorded.
+    @Test func aTableDroppedWithinTheReadOfItsRulesHasNoChangeOfThem() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        fake.rules = [first: checked]
+        await fake.gate.open()
+        let (store, coordinator, _) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        let second = TableRef(database: "shop", name: "t1")
+        let (dropped, changed) = (first, [second: checked])
+        fake.onRules = { [weak fake] _ in
+            fake?.rules = changed
+            fake?.catalog.summaries.removeAll { $0.ref == dropped }
+        }
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+        fake.onRules = nil
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.removed) == [1, 0, 0] && marks.map(\.rulesChanged) == [0, 1, 0])
+        let table = SchemaObjectKey(database: "shop", name: "t0", kind: "table")
+        #expect(try store.schemaChangeMarks(profileID: profile, of: table).map(\.itemCount) == [1, 1])
+    }
+
     /// The table `name` gets another type of its column.
     private func change(_ name: String, in fake: RulesIntrospector, to type: String) throws {
         let ref = TableRef(database: "shop", name: name)

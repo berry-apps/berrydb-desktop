@@ -647,8 +647,19 @@ struct HarvestPass: Sendable {
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
                 try Task.checkCancellation()
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
-                let read = try await rules(of: chunk, from: reader, looks)
+                var read = try await rules(of: chunk, from: reader, looks)
                 try Task.checkCancellation()
+                // The rules take several statements. A table dropped between
+                // two of them has only some of its rules, which would be
+                // recorded as a change right before the one that removes it.
+                if try differsFromStored(read) {
+                    let listed = try await withCatalogReads(on: reader) {
+                        try await reader.objectSummaries(scope: Self.scope(selected: state?.selectedSchemas))
+                    }
+                    try Task.checkCancellation()
+                    let names = Set(listed.map(\.ref))
+                    read.removeAll { !names.contains(TableRef(database: $0.database, name: $0.name)) }
+                }
                 let history = result.checkedAt.map {
                     BerryStore.RulesHistory(now: $0, readAt: now(), openSince: rulesOpenSince, difference: Self.difference)
                 }
@@ -726,6 +737,18 @@ struct HarvestPass: Sendable {
         return changes.allSatisfy(\.isAnotherKey) ? .onlyKeys : .rules
     }
 
+    /// Whether one of `rules` is another text than the one stored for the same
+    /// object. An object without stored rules does not count: its first
+    /// reading is no change.
+    private func differsFromStored(_ rules: [SchemaRulesRecord]) throws -> Bool {
+        func key(_ record: SchemaRulesRecord) -> SchemaObjectKey {
+            SchemaObjectKey(database: record.database, name: record.name, kind: record.kind)
+        }
+        let stored = try store.schemaRules(profileID: profileID, names: rules.map(\.name), withOutdated: true)
+        let texts = Dictionary(stored.map { (key($0), $0.rules) }, uniquingKeysWith: { first, _ in first })
+        return rules.contains { record in texts[key(record)].map { $0 != record.rules } ?? false }
+    }
+
     private func rules(
         of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading, _ looks: TableLooks
     ) async throws -> [SchemaRulesRecord] {
@@ -799,17 +822,28 @@ struct HarvestPass: Sendable {
                 ? .updated(changeID: nil, added: 0, changed: 0, removed: 0, completed: 0) : .unchanged(checkedAt: checkedAt)
         }
 
-        let objects = try await introspector.objectSummaries(scope: scope).map {
-            SchemaListedObject(database: $0.ref.database, name: $0.ref.name, kind: $0.kind.rawValue, fingerprint: $0.fingerprint)
-        }
-        try Task.checkCancellation()
         // Without bulk introspection, listing foreign keys reads every table's
         // detail, which the detail reads below repeat; the relations are taken
         // from those reads instead, and the listing leaves relations alone.
-        var relations: [SchemaListedRelation]?
-        if bulk {
-            relations = Self.listedRelations(try await introspector.foreignKeys(scope: scope))
+        //
+        // The keys come first: a table dropped between the two reads is then
+        // left out by the second one. The other way round it would be listed
+        // without its keys, which the history records as a change.
+        var keys = try await bulk ? introspector.foreignKeys(scope: scope) : []
+        try Task.checkCancellation()
+        let summaries = try await introspector.objectSummaries(scope: scope)
+        try Task.checkCancellation()
+        let listed = Set(summaries.map(\.ref))
+        if keys.contains(where: { !listed.contains($0.source) }) {
+            // Of a table that was dropped, or of one that is never listed: a
+            // partition on PostgreSQL can have a key of its own.
+            let present = try await introspector.foreignKeys(scope: scope)
             try Task.checkCancellation()
+            keys = keys.filter { listed.contains($0.source) } + present.filter { !listed.contains($0.source) }
+        }
+        let relations = bulk ? Self.listedRelations(keys) : nil
+        let objects = summaries.map {
+            SchemaListedObject(database: $0.ref.database, name: $0.ref.name, kind: $0.kind.rawValue, fingerprint: $0.fingerprint)
         }
         // The listing is complete here, so removals are recorded now; a pass
         // that stops during the detail reads still records every drop it saw.

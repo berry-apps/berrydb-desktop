@@ -711,7 +711,38 @@ struct HarvestCoordinatorTests {
         #expect(fake.calls.filter { $0.name == "summaries" }.count == 2)
         // The follow-up starts only after the first pass wrote every
         // definition, so it reads none: the two passes never overlapped.
-        #expect(fake.calls.map(\.name) == ["token", "summaries", "relations", "details", "token", "summaries", "relations"])
+        #expect(fake.calls.map(\.name) == ["token", "relations", "summaries", "details", "token", "relations", "summaries"])
+    }
+
+    /// The keys are read before the tables. A table dropped in between goes
+    /// with its keys in one change, and the key of a table that is never
+    /// listed, as of a partition on PostgreSQL, stays.
+    @Test func aTableDroppedDuringTheListingGoesWithItsKeys() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 3)
+        let parent = TableRef(database: "shop", name: "t0")
+        func key(of table: String) -> ForeignKeyRelation {
+            ForeignKeyRelation(
+                source: TableRef(database: "shop", name: table), column: "parent_id", target: parent, referencedColumn: "id",
+                constraintName: "\(table)_parent"
+            )
+        }
+        fake.relations = [key(of: "part"), key(of: "t1")]
+        let kept = [key(of: "part")]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        fake.onCall = { [weak fake] name, nth in
+            if name == "summaries", nth == 2 {
+                fake?.summaries.removeAll { $0.ref.name == "t1" }
+                fake?.relations = kept
+            }
+        }
+
+        _ = await coordinator.request(.userAction, for: profile)
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("a second change"); return }
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.removed) == [1, 0] && marks.map(\.relationsRemoved) == [1, 0])
+        #expect(try store.currentSchemaRelations(profileID: profile).map(\.srcName) == ["part"])
     }
 
     /// The connection was edited and opened anew while a pass still ran.

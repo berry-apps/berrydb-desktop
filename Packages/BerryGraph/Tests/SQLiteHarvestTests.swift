@@ -3,9 +3,67 @@ import BerryDriverSQLite
 import BerryStore
 import CryptoKit
 import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryGraph
+
+/// A SQLite file that somebody else changes between two statements of a pass.
+private final class InterruptedReading: TableRulesReading, @unchecked Sendable {
+    private let file: any TableRulesReading
+    private let lock = NSLock()
+    private var left = 0
+    private var change: (@Sendable () -> Void)?
+    private var statement: String?
+
+    init(_ file: any TableRulesReading) { self.file = file }
+
+    /// Runs `change` once, right before the statement `number` from now on,
+    /// counted from 1.
+    func interrupt(before number: Int, _ change: @escaping @Sendable () -> Void) {
+        lock.withLock { (left, self.change, statement) = (number, change, nil) }
+    }
+
+    /// The statement that the change ran before. Nil when there were fewer.
+    var interrupted: String? { lock.withLock { statement } }
+
+    private func count(_ sql: String) {
+        let due = lock.withLock { () -> (@Sendable () -> Void)? in
+            left -= 1
+            guard left == 0 else { return nil }
+            statement = sql
+            return change
+        }
+        due?()
+    }
+
+    private func counted<T: Sendable>(_ read: () async throws -> T) async throws -> T {
+        try await StatementText.$listener.withValue({ self.count($0) }) { try await read() }
+    }
+
+    func databases() async throws -> [DatabaseInfo] { try await file.databases() }
+    func objects(in database: String?) async throws -> [SchemaObject] { try await counted { try await file.objects(in: database) } }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail { try await counted { try await file.tableDetail(ref) } }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { try await file.tableStats(ref) }
+    func ddl(of object: SchemaObject) async throws -> String { try await file.ddl(of: object) }
+    func schemaVersionToken(scope: SchemaScope) async throws -> String? {
+        try await counted { try await file.schemaVersionToken(scope: scope) }
+    }
+    func objectSummaries(scope: SchemaScope) async throws -> [SchemaObjectSummary] {
+        try await counted { try await file.objectSummaries(scope: scope) }
+    }
+    func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation] {
+        try await counted { try await file.foreignKeys(scope: scope) }
+    }
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        try await counted { try await file.foreignKeyConstraints(reach) }
+    }
+    func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] { try await counted { try await file.tableDetails(refs) } }
+    var bulkIntrospection: Bool { file.bulkIntrospection }
+    func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await counted { try await file.rulesWithoutKeys(of: refs) }
+    }
+}
 
 /// Whole passes over a real SQLite file, whose catalog can hold objects no
 /// scripted introspector would think of.
@@ -90,5 +148,68 @@ struct SQLiteHarvestTests {
         let graph = try GraphReader(store: store).routineGraph(profileID: profile)
         let view = GraphID.node(.view, database: nil, name: "open_orders")
         #expect(graph.edges.filter { $0.src == view && $0.kind == .derivesFrom }.map(\.attrs) == [["basis": "text"]])
+    }
+
+    /// Another connection can drop a table between any two statements of a
+    /// pass. Its history then has the table as it was, and one change that
+    /// removes it with its keys. With `isListed` another table changed before,
+    /// so the pass lists the tables; without, it reads their rules alone.
+    @Test(arguments: [true, false])
+    func aTableDroppedBetweenTwoStatementsOfAPassIsRemovedByOneChange(isListed: Bool) async throws {
+        var number = 1
+        while try await isDropped(before: number, isListed: isListed) { number += 1 }
+        // The version, then two for the keys and two for the other rules.
+        #expect(number > (isListed ? 10 : 5))
+    }
+
+    /// Runs `sql` on a connection of its own before it returns, as the
+    /// listener of a statement needs it.
+    private static func run(_ sql: String, on path: String) {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(path, &db) == SQLITE_OK, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            Issue.record("\(String(cString: sqlite3_errmsg(db)))")
+            return
+        }
+    }
+
+    /// Whether the pass had as many statements.
+    private func isDropped(before number: Int, isListed: Bool) async throws -> Bool {
+        let path = NSTemporaryDirectory() + "berrydb-harvest-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        Self.run("""
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE reviews (
+                id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES products (id), customer_id INTEGER REFERENCES customers,
+                rating INTEGER CHECK (rating BETWEEN 1 AND 5)
+            );
+            CREATE INDEX reviews_product_id ON reviews (product_id);
+            CREATE VIEW names AS SELECT name FROM customers;
+            """, on: path)
+        let connection = try SQLiteConnection(path: path)
+        let reading = InterruptedReading(try #require(connection.introspector as? any TableRulesReading))
+        let store = try BerryStore(path: ":memory:")
+        let clock = ManualClock()
+        let coordinator = HarvestCoordinator(store: store, introspector: { _ in reading }, now: { clock.now })
+        func pass() async {
+            clock.advance(by: 60)
+            _ = await coordinator.request(.userAction, for: profile)
+            await coordinator.waitUntilIdle(profileID: profile)
+        }
+        await pass()
+        if isListed { Self.run("ALTER TABLE customers ADD COLUMN city TEXT", on: path) }
+
+        reading.interrupt(before: number) { Self.run("DROP TABLE reviews", on: path) }
+        await pass()
+        let interrupted = reading.interrupted
+        await pass()
+        await connection.close()
+
+        guard let interrupted else { return false }
+        let reviews = SchemaObjectKey(database: nil, name: "reviews", kind: "table")
+        let marks = try store.schemaChangeMarks(profileID: profile, of: reviews)
+        #expect(marks.map(\.removed) == [1, 0] && marks.map(\.itemCount) == [3, 3], "dropped before \(interrupted)")
+        return true
     }
 }
