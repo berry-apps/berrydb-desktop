@@ -233,7 +233,11 @@ JSON
 }
 # The checksums the pages show, each once.
 page_sums() { cat "$SANDBOX"/root/webapp/*.html | grep -oE '[0-9a-f]{64}' | sort -u; }
+# What the pages say about the FreeTDS source, each once, and which pages do.
+freetds_links() { cat "$SANDBOX"/root/webapp/*.html | grep 'uses FreeTDS under the LGPL' | grep -oE 'href="[^"]*">[^<]*<' | sort -u; }
+freetds_pages() { (cd "$SANDBOX/root/webapp" && grep -l 'uses FreeTDS under the LGPL' *.html | tr '\n' ' ' | sed 's/ $//'); }
 setup
+echo 9.9.9 > "$SANDBOX/root/deploy/freetds-version.txt"
 github_release 1.2.3 "$SUM_A"
 BERRYDB_VERSION=1.2.3 run_deploy >/dev/null
 check "the pages show GitHub's checksum of this version's DMG" "$SUM_A" "$(page_sums)"
@@ -243,18 +247,29 @@ check "the home page and the docs both show it" "docs.html index.html" \
 check "the checksum's link opens this version's release" "releases/tag/v1.2.3" \
     "$(cat "$SANDBOX"/root/webapp/*.html | grep -oE 'releases/tag/[^"]*' | sort -u)"
 
+# The source of the FreeTDS in this DMG is offered beside each download button,
+# in the version attached to the release and not the one pinned in this checkout.
+check "the home page and the docs both link the FreeTDS source of this release" "docs.html index.html" "$(freetds_pages)"
+check "every FreeTDS link names the file of this release" \
+    'href="https://download-db.berryhub.app/freetds-1.6.6.tar.bz2">freetds-1.6.6.tar.bz2<' "$(freetds_links)"
+check "version.json carries the FreeTDS version" "1.6.6" "$(published_field freetdsVersion)"
+
 # 14b. GitHub does not answer: an earlier deploy's checksum holds for the same
 #      version only. For another one the pages point to the release.
 rm "$SANDBOX/releases/v1.2.3"
 cp "$REAL_PAGES"/*.html "$SANDBOX/root/webapp/"
 run_deploy >/dev/null
 check "without GitHub, the live checksum of the same version is kept" "$SUM_A" "$(page_sums)"
+check "without GitHub, the live FreeTDS version of the same version is kept" "1.6.6" "$(published_field freetdsVersion)"
 cp "$REAL_PAGES"/*.html "$SANDBOX/root/webapp/"
 check "without GitHub, a new version is still published" "1.2.4" "$(BERRYDB_VERSION=1.2.4 run_deploy)"
 check "a new version never shows the previous checksum" "" "$(page_sums)"
 check "the pages point to the release instead" "yes" \
     "$(grep -q '>see the GitHub release<' "$SANDBOX/root/webapp/docs.html" && echo yes || echo no)"
 check "version.json leaves the checksum out" "absent" "$(published_field downloadSha256)"
+check "a new version never offers the previous FreeTDS" \
+    'href="https://github.com/berry-apps/berrydb-desktop/releases/tag/v1.2.4">see the GitHub release<' "$(freetds_links)"
+check "version.json leaves the FreeTDS version out" "absent" "$(published_field freetdsVersion)"
 teardown
 
 # 14c. A release whose DMG has no usable digest, and a checksum given by hand.
@@ -272,6 +287,9 @@ setup
 check "a malformed BERRYDB_DMG_SHA256 is refused" "exit:1" \
     "$(BERRYDB_DMG_SHA256="$SUM_A<script>" BERRYDB_VERSION=1.2.3 run_deploy)"
 check "a refused checksum leaves every page unchanged" "" "$(changed_pages)"
+check "a malformed BERRYDB_FREETDS_VERSION is refused" "exit:1" \
+    "$(BERRYDB_FREETDS_VERSION='1.6.6"><script>' BERRYDB_VERSION=1.2.3 run_deploy)"
+check "a refused FreeTDS version leaves every page unchanged" "" "$(changed_pages)"
 teardown
 
 # 15. --check, which the workflow runs before its nginx step, refuses what a

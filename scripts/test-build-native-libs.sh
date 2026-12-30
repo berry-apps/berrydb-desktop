@@ -182,6 +182,30 @@ done
 [ "$(ls -A "$D/dist" | wc -l | tr -d ' ')" = 4 ] && pass "nothing but the four tarballs is left in the destination" \
     || fail "nothing but the four tarballs is left in the destination" "$(ls -A "$D/dist")"
 
+# --- Tarballs beside scripts/ ------------------------------------------------------------
+
+# The layout of the App Store variant: its archive of FreeTDS has a name and a
+# digest of its own and the same top folder as the release.
+D="$TMP/beside"; make_sandbox "$D"
+t="freetds-$(version_of freetds)-library.tar.bz2"
+mkdir "$D/other"
+echo "without some files" > "$TMP/tree/freetds-$(version_of freetds)/README"
+tar -cjf "$D/$t" -C "$TMP/tree" "freetds-$(version_of freetds)"
+printf '%s  %s\n' "$(sha_of "$D/$t")" "$t" >> "$D/deploy/freetds-source.sha256"
+run_script "$D" --fetch dist
+[ "$CODE" -eq 0 ] && cmp -s "$D/$t" "$D/dist/$t" && [ "$(curl_calls "$D")" = 3 ] && ! grep -q freetds "$D/calls.log" \
+    && pass "the FreeTDS archive beside scripts/ is taken, and only the others are downloaded" \
+    || fail "the FreeTDS archive beside scripts/ is taken, and only the others are downloaded" "exit=$CODE out: $OUT calls: $(cat "$D/calls.log")"
+for lib in openssl lz4 zstd; do cp "$TMP/good/$(tarball_of "$lib")" "$D/"; done
+: > "$D/calls.log"
+run_script "$D" --fetch other
+[ "$CODE" -eq 0 ] && [ "$(ls -A "$D/other" | wc -l | tr -d ' ')" = 4 ] && [ "$(curl_calls "$D")" = 0 ] \
+    && pass "with all four tarballs beside scripts/ nothing is downloaded" \
+    || fail "with all four tarballs beside scripts/ nothing is downloaded" "exit=$CODE out: $OUT calls: $(cat "$D/calls.log")"
+echo more >> "$D/$t"
+run_script "$D" --fetch other
+expect_refused "a tarball beside scripts/ with another digest is refused" "$D" "/$t has SHA-256"
+
 # --- Pins -----------------------------------------------------------------------------
 
 D="$TMP/nopin"; make_sandbox "$D"
@@ -283,6 +307,11 @@ printf '%s  %s\n' "$(printf '0%.0s' $(seq 64))" "$(tarball_of lz4)" > "$D/deploy
 run_script "$D" --key
 [ "$OUT" != "$KEY" ] && pass "another pinned digest changes the key" || fail "another pinned digest changes the key" "$OUT"
 cp "$TMP/lz4-source.sha256" "$D/deploy/lz4-source.sha256"
+# A prefix made by an older script can lack what this one leaves in it.
+echo "# another script" >> "$D/scripts/build-native-libs.sh"
+run_script "$D" --key
+[ "$CODE" -eq 0 ] && [ "$OUT" != "$KEY" ] && pass "another build script changes the key" || fail "another build script changes the key" "exit=$CODE out: $OUT"
+cp "$ROOT/scripts/build-native-libs.sh" "$D/scripts/"
 cp "$D/deploy/freetds-routing.patch" "$TMP/freetds-routing.patch"
 echo "another line" >> "$D/deploy/freetds-routing.patch"
 run_script "$D" --key

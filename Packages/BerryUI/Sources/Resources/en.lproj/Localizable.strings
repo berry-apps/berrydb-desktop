@@ -2297,12 +2297,15 @@
 "No AI credit was added because this account has reached the limit for test purchases." = "No AI credit was added because this account has reached the limit for test purchases.";
 "Loading packs…" = "Loading packs…";
 "Purchases are processed by the App Store." = "Purchases are processed by the App Store.";
+"Already bought credit? Sign in with the same email address." = "Already bought credit? Sign in with the same email address.";
 "Your free trial has ended. Add AI credit below to keep using AI." = "Your free trial has ended. Add AI credit below to keep using AI.";
 "Confirm your email with a sign-in code to use AI on this Mac." = "Confirm your email with a sign-in code to use AI on this Mac.";
 "Sign In…" = "Sign In…";
 "Sign in with your email address. A new address starts a free trial." = "Sign in with your email address. A new address starts a free trial.";
 "Sign in with your email address, or enter a license key. A new address starts a free trial." = "Sign in with your email address, or enter a license key. A new address starts a free trial.";
 "A sign-in code is emailed to this address. A new address starts a free trial." = "A sign-in code is emailed to this address. A new address starts a free trial.";
+"A new address starts a free trial on a Mac that has not had one. It lasts 1 day, or until its AI allowance is used up." = "A new address starts a free trial on a Mac that has not had one. It lasts 1 day, or until its AI allowance is used up.";
+"A new address starts a free trial on a Mac that has not had one. It lasts %lld days, or until its AI allowance is used up." = "A new address starts a free trial on a Mac that has not had one. It lasts %lld days, or until its AI allowance is used up.";
 "Enter the code sent to %@." = "Enter the code sent to %@.";
 "Code" = "Code";
 "Sign In" = "Sign In";
@@ -2603,6 +2606,7 @@
 /* Third-party licenses */
 "Acknowledgements" = "Acknowledgements";
 "Licenses:" = "Licenses:";
+"Includes FreeTDS, © 1998-2005 Brian Bruns, © 2006-2015 Frediano Ziglio and others, under LGPL 2.1. The license is in Acknowledgements." = "Includes FreeTDS, © 1998-2005 Brian Bruns, © 2006-2015 Frediano Ziglio and others, under LGPL 2.1. The license is in Acknowledgements.";
 "Search by name or license" = "Search by name or license";
 "Select a component" = "Select a component";
 "Version" = "Version";

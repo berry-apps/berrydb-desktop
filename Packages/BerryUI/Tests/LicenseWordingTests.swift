@@ -28,6 +28,8 @@ struct LicenseWordingTests {
             LicenseWording.deletionCancelledSignInAgain(appStore: appStore),
             LicenseView.unlicensedDetail(appStore: appStore),
             LicenseView.trialEndedDetail(appStore: appStore),
+            LicenseWording.creditNote(appStore),
+            LicenseWording.trialTerms(days: 14, unlocks: true) ?? "",
         ] + [
             "trial_already_used", "transport", "badResponse",
             "license_verify_malformed", "license_verify_bad_base64", "license_verify_bad_payload",
@@ -62,6 +64,33 @@ struct LicenseWordingTests {
         #expect(licenseErrorMessage("transport", appStore: false) == "Could not reach the license server")
         #expect(licenseErrorMessage(LicenseManager.boundToDifferentDeviceError, appStore: false)
             == LicenseManager.boundToDifferentDeviceError)
+    }
+
+    @Test func theNotesAreThoseOfThisPackageUntilAnAppSetsItsOwn() {
+        for appStore in [true, false] {
+            #expect(LicenseWording.creditNote(appStore).hasPrefix("BerryDB is free to use. You only pay for the AI"))
+        }
+        #expect(LicenseWording.trialTerms(days: nil, unlocks: nil) == nil)
+    }
+
+    /// The sentence names a new address, so it holds for one that has had a
+    /// trial. No length means no sentence, never a guessed one.
+    @Test func theCodeStepSaysHowLongATrialLastsWhenTheServerDoes() {
+        #expect(LicenseWording.trialTerms(days: 14, unlocks: true)?.contains("It lasts 14 days,") == true)
+        #expect(LicenseWording.trialTerms(days: 1, unlocks: nil)?.contains("It lasts 1 day,") == true)
+        for days in [nil, 0, -1] {
+            #expect(LicenseWording.trialTerms(days: days, unlocks: true) == nil)
+        }
+    }
+
+    /// Set and put back without a suspension, so no other test sees it.
+    @Test func theNoteOfAnAppFollowsTheLengthAndGetsTheServersAnswer() {
+        LicenseWording.trialNote = { $0 == false ? nil : "Note." }
+        defer { LicenseWording.trialNote = nil }
+        #expect(LicenseWording.trialTerms(days: 14, unlocks: true)?.hasSuffix("is used up. Note.") == true)
+        #expect(LicenseWording.trialTerms(days: 14, unlocks: false)?.hasSuffix("is used up.") == true)
+        #expect(LicenseWording.trialTerms(days: nil, unlocks: nil) == "Note.")
+        #expect(LicenseWording.trialTerms(days: nil, unlocks: false) == nil)
     }
 
     @Test func documentationAndPrivacyLinksUseTheServedPaths() {

@@ -43,7 +43,7 @@ echo "SIZE app=${SIZE_MB} MB (limit ${LIMIT_MB} MB)"
 # Strip the allowed lines (system dylibs + Swift runtime); whatever remains is
 # a bundled foreign runtime. `|| true`: grep -v exits 1 when nothing remains.
 # Sparkle (auto-update) and libsybdb (FreeTDS DB-Library, SQL Server,
-# LGPL requires dynamic linking, not static) are the two sanctioned
+# linked dynamically so that it can be replaced) are the two sanctioned
 # embedded exceptions, both signed and shipped inside the bundle; everything
 # else still fails the guard.
 FOREIGN=$(otool -L "$BIN" | tail -n +2 | awk '{print $1}' \

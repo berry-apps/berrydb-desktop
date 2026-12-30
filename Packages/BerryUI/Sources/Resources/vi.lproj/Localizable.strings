@@ -2297,12 +2297,15 @@
 "No AI credit was added because this account has reached the limit for test purchases." = "Không cộng thêm số dư AI vì tài khoản này đã đạt hạn mức cho giao dịch thử nghiệm.";
 "Loading packs…" = "Đang tải các gói…";
 "Purchases are processed by the App Store." = "Giao dịch do App Store xử lý.";
+"Already bought credit? Sign in with the same email address." = "Đã nạp tiền trước đây? Đăng nhập bằng đúng địa chỉ email đó.";
 "Your free trial has ended. Add AI credit below to keep using AI." = "Thời gian dùng thử miễn phí đã kết thúc. Nạp tiền dùng AI bên dưới để tiếp tục dùng AI.";
 "Confirm your email with a sign-in code to use AI on this Mac." = "Xác nhận email bằng mã đăng nhập để dùng AI trên máy Mac này.";
 "Sign In…" = "Đăng nhập…";
 "Sign in with your email address. A new address starts a free trial." = "Đăng nhập bằng địa chỉ email. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
 "Sign in with your email address, or enter a license key. A new address starts a free trial." = "Đăng nhập bằng địa chỉ email hoặc nhập license key. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
 "A sign-in code is emailed to this address. A new address starts a free trial." = "Mã đăng nhập được gửi tới địa chỉ này. Địa chỉ mới sẽ bắt đầu dùng thử miễn phí.";
+"A new address starts a free trial on a Mac that has not had one. It lasts 1 day, or until its AI allowance is used up." = "Địa chỉ mới bắt đầu dùng thử miễn phí trên máy Mac chưa từng dùng thử. Thời gian dùng thử là 1 ngày, hoặc tới khi dùng hết hạn mức AI miễn phí.";
+"A new address starts a free trial on a Mac that has not had one. It lasts %lld days, or until its AI allowance is used up." = "Địa chỉ mới bắt đầu dùng thử miễn phí trên máy Mac chưa từng dùng thử. Thời gian dùng thử là %lld ngày, hoặc tới khi dùng hết hạn mức AI miễn phí.";
 "Enter the code sent to %@." = "Nhập mã đã gửi tới %@.";
 "Code" = "Mã";
 "Sign In" = "Đăng nhập";
@@ -2603,6 +2606,7 @@
 /* Third-party licenses */
 "Acknowledgements" = "Giấy phép bên thứ ba";
 "Licenses:" = "Giấy phép:";
+"Includes FreeTDS, © 1998-2005 Brian Bruns, © 2006-2015 Frediano Ziglio and others, under LGPL 2.1. The license is in Acknowledgements." = "Có dùng FreeTDS, © 1998-2005 Brian Bruns, © 2006-2015 Frediano Ziglio và những tác giả khác, theo LGPL 2.1. Giấy phép nằm trong mục Giấy phép bên thứ ba.";
 "Search by name or license" = "Tìm theo tên hoặc giấy phép";
 "Select a component" = "Chọn một thành phần";
 "Version" = "Phiên bản";

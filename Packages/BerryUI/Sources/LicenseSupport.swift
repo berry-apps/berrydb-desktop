@@ -33,7 +33,34 @@ extension AppStorePurchases {
 /// purchase. Its text names the account instead, and the direct download
 /// keeps its license wording. Each text takes the build as a parameter so a
 /// test can check both variants from either build.
-enum LicenseWording {
+public enum LicenseWording {
+    /// Stands above the amounts of AI credit. An app built on this package can
+    /// set its own text, before the first window opens. The argument is true in
+    /// the App Store build, where the text may name no other way to pay
+    /// (`AppStoreCreditSection`).
+    @MainActor public static var creditNote: (_ appStore: Bool) -> String = { _ in
+        L("BerryDB is free to use. You only pay for the AI you actually use, billed at cost plus a small margin — BerryDB hosts and manages the AI infrastructure for you.")
+    }
+
+    /// Follows the length of a trial in `trialTerms`. Set like `creditNote`.
+    /// The argument is `SignInCodeResponse.trialUnlocks`.
+    @MainActor public static var trialNote: ((_ unlocks: Bool?) -> String?)?
+
+    /// Stands at the code step: confirming the code is what starts a trial.
+    /// The server does not say whether this address gets one, which would tell
+    /// a stranger who has an account, so the text says who does. Nil when
+    /// there is nothing to add to the email step.
+    @MainActor static func trialTerms(days: Int?, unlocks: Bool?) -> String? {
+        let length: String? = switch days {
+        case 1?: L("A new address starts a free trial on a Mac that has not had one. It lasts 1 day, or until its AI allowance is used up.")
+        case let days? where days > 1:
+            L("A new address starts a free trial on a Mac that has not had one. It lasts \(days) days, or until its AI allowance is used up.")
+        default: nil
+        }
+        let parts = [length, trialNote?(unlocks)].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     static var isAppStoreBuild: Bool { LicenseView.showsAppStorePacks }
 
     static func sheetTitle(appStore: Bool = isAppStoreBuild) -> String {

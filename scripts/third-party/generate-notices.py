@@ -1393,22 +1393,25 @@ class Model:
             if entry.get("embeddedAs") and entry["embeddedAs"] not in embedded:
                 continue
             source = dict(self.native[identity])
+            if entry.get("embeddedAs") == "freetds" and freetds_version:
+                source["version"] = freetds_version
             offer = entry.get("sourceOffer")
+            if offer:
+                offer = offer.replace("{version}", source.get("version", ""))
+            # scripts/make_app.sh puts the source into this variant.
+            in_app = entry.get("appStoreSource") if variant == "appstore" else None
+            place = f"{in_app} in this app, and the complete release at {offer}" if in_app else offer
             texts = []
             for text in entry["texts"]:
                 name = text.get("bundleName") or text["file"].rsplit("/", 1)[-1]
-                body = self.native_text(text["file"], freetds_version if entry.get("embeddedAs") == "freetds" else None)
+                body = self.native_text(text["file"], freetds_version if entry.get("embeddedAs") == "freetds" else None, place)
                 files[f"licenses/{name}"] = body
                 texts.append({"role": text["role"], "path": f"licenses/{name}", "sha256": digest(body)})
-            if entry.get("embeddedAs") == "freetds" and freetds_version:
-                source["version"] = freetds_version
-            if offer:
-                offer = offer.replace("{version}", source.get("version", ""))
             if identity == "mermaid":
                 bundle = self.components["bundle"]
                 texts = shared("mermaid", bundle["texts"])
             add(identity, entry["name"], entry["kind"], source, entry["spdx"], entry["url"], texts,
-                linkage=entry.get("linkage"), copyright=entry["copyright"], sourceOffer=offer)
+                linkage=entry.get("linkage"), copyright=entry["copyright"], sourceInApp=in_app, sourceOffer=offer)
         for component in (self.components or {}).get("components", []):
             identity = f"npm/{component['name']}@{component['version']}"
             add(identity, component["name"], "npm", component, component["spdx"],
@@ -1426,7 +1429,7 @@ class Model:
         return {"schemaVersion": 1, "variant": variant, "components": components}, files
 
     @staticmethod
-    def native_text(relative, freetds_version):
+    def native_text(relative, freetds_version, offer):
         body = read(relative)
         if relative.endswith("/" + FREETDS_NOTICE) and freetds_version:
             # LGPL-2.1 section 6 is met by offering the source of the exact
@@ -1434,7 +1437,7 @@ class Model:
             body += (
                 f"\nVERSION SHIPPED WITH THIS BUILD: FreeTDS {freetds_version}\n"
                 f"Source: https://www.freetds.org/files/stable/freetds-{freetds_version}.tar.bz2\n"
-                "A copy is published alongside each BerryDB release.\n"
+                f"BerryDB's copy: {offer}\n"
             )
         return body
 

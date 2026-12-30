@@ -5,8 +5,9 @@ Library General Public License, version 2 or, at your option, any later
 version, as the headers of their source files state. BerryDB uses and
 distributes libsybdb under version 2.1 of that license, the GNU Lesser
 General Public License - see LGPL-2.1.txt in this directory. This is
-distinct from the license covering FreeTDS's bundled command-line utilities
-(tsql, bsqldb, etc., GPLv2), which BerryDB does not use or distribute.
+distinct from the GNU General Public License, which covers some of FreeTDS's
+programs, among them fisql and defncopy. They are not part of the app, and
+neither is their source.
 
 Copyright (C) 1998-2005 Brian Bruns, Copyright (C) 2006-2015 Frediano Ziglio
 and the other authors named in the FreeTDS source files.
@@ -18,23 +19,49 @@ NOTICE-FreeTDS-changes.txt in this app's Acknowledgements holds all of it, as
 does deploy/freetds-routing.patch in the BerryDB repository. Everything else
 is exactly as published upstream.
 
-HOW THIS SATISFIES LGPL-2.1 SECTION 6
+HOW LGPL-2.1 SECTION 6 IS MET
 
-BerryDB embeds its own copy of libsybdb rather than loading one already
-present on your system, and the app is signed with the macOS hardened
-runtime, whose library validation will not load a library signed by anyone
-else. Section 6(b) therefore does not apply. BerryDB relies on 6(a) and 6(d)
-instead:
+libsybdb is a file of its own in the app,
+Contents/Frameworks/libsybdb.5.dylib, and macOS links it with the app each
+time the app starts. BerryDB ships its own copy rather than using one already
+present on your system, so section 6(b) does not apply. BerryDB relies on
+6(a), for the download in the way that 6(d) describes:
 
-  - The complete source of the work that uses the library is published under
-    the Apache License 2.0 at https://github.com/berry-apps/berrydb-desktop,
-    so you can modify libsybdb, rebuild BerryDB against it, and run the
-    result.
+  - The library, as source. A copy from the Mac App Store carries it, in the
+    folder Contents/Resources/FreeTDS-source of the app: the source of the
+    FreeTDS release named under VERSION below, the change named above, and the
+    script that builds the library, scripts/build-native-libs.sh, with the
+    files it reads. The archive there has every file the library is built
+    from. It leaves out what the library does not use: the source of fisql,
+    defncopy and the connection pool and three files of the tests, all under
+    the GNU General Public License, and the reference pages generated from
+    the source. The complete release is at the addresses under VERSION.
+    For the download, the complete release is offered at the address given
+    under VERSION, on the server that has the application download, and with each
+    release at https://github.com/berry-apps/berrydb-desktop/releases. The
+    change comes with the app, and the script is in that repository.
 
-  - The complete source of the exact FreeTDS version shipped with this build
-    is offered from the same place as the application download. See
-    VERSION below for which one that is. The change named above comes with
-    the app.
+  - The work that uses the library, as object code. That is the app you
+    received, complete. The source of BerryDB's open source code is also
+    published, under the Apache License 2.0, at
+    https://github.com/berry-apps/berrydb-desktop. If your copy has parts
+    whose source is not published, BerryDB-TERMS.txt in the app's
+    Contents/Resources says which, and those parts are provided as object
+    code only.
+
+You may modify the app for your own use, which includes replacing libsybdb
+with a version you modified, and you may reverse engineer the app to debug
+such modifications.
+
+The app is signed with the macOS hardened runtime, which loads only libraries
+signed by Apple or by the team that signed the app. After you replace
+libsybdb, you therefore sign your copy of the app yourself. That needs no key
+or certificate from BerryDB. REPLACING-FREETDS.txt in this app's
+Acknowledgements has every step.
+
+If your copy is from the Mac App Store, the end of that file says how to
+proceed. You can also build BerryDB from its published source. If your copy
+has parts whose source is not published, that build does not have them.
 
 CODE IN LIBSYBDB UNDER ANOTHER LICENSE
 

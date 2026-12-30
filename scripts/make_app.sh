@@ -205,10 +205,10 @@ rm -f "$EMBED_LEDGER"
 # LGPL/attribution NOTICE for whatever got embedded above — only when it
 # actually applies to this build (a version without FreeTDS linked ships
 # none). Deliberately NOT Homebrew's own freetds COPYING.txt — that file is
-# GPLv2, which covers FreeTDS's bundled command-line tools (tsql, bsqldb,
-# ...), not the libsybdb/DB-Library we actually link. The library itself is
-# under the GNU Library General Public License, version 2 or any later
-# version (the headers of its sources and COPYING_LIB.txt in the FreeTDS
+# GPLv2, which covers some of FreeTDS's programs (fisql, defncopy, the
+# connection pool), not the libsybdb/DB-Library we actually link. The
+# library itself is under the GNU Library General Public License, version 2 or
+# any later version (the headers of its sources and COPYING_LIB.txt in the FreeTDS
 # 1.6.5 tarball), and ships here under version 2.1, whose text is vendored
 # verbatim from gnu.org in deploy/third-party-notices/ so packaging doesn't
 # depend on Homebrew shipping the right file, or on network access at build
@@ -245,11 +245,41 @@ EMBEDDED_NAMES=""
 python3 -I scripts/third-party/generate-notices.py --bundle "$ACKNOWLEDGEMENTS" \
     --variant "$NOTICES_VARIANT" --embedded "$EMBEDDED_NAMES" --freetds-version "$FREETDS_VERSION"
 
+# LGPL 6(d) lets a download offer the source of the library beside it. The
+# App Store has no place for that, so its variant carries the source (6(a)):
+# the release the library is built from, without its files under the GPL, and
+# the script, the pins and the change it is built with, laid out as in the
+# repository because the script reads them that way.
+# deploy/third-party-notices/ names the folder. A library of Homebrew has
+# neither the change nor, perhaps, the version, so its source would be another.
+if [ "${BERRYDB_APP_STORE:-}" = 1 ] && [ "$EMBEDDED_FREETDS" = 1 ]; then
+    if [ -z "${BERRYDB_NATIVE_LIBS:-}" ]; then
+        echo "error: the App Store variant embeds only the FreeTDS of scripts/build-native-libs.sh; set BERRYDB_NATIVE_LIBS to the folder that its --ensure prints" >&2
+        exit 1
+    fi
+    FREETDS_SOURCE="$APP/Contents/Resources/FreeTDS-source"
+    mkdir -p "$FREETDS_SOURCE/scripts" "$FREETDS_SOURCE/deploy"
+    sh "$(dirname "$0")/fetch-freetds-source.sh" --library "$FREETDS_SOURCE"
+    cp scripts/build-native-libs.sh "$FREETDS_SOURCE/scripts/"
+    cp deploy/freetds-routing.patch "$FREETDS_SOURCE/deploy/"
+    for lib in openssl freetds lz4 zstd; do
+        cp "deploy/$lib-version.txt" "deploy/$lib-source.sha256" "$FREETDS_SOURCE/deploy/"
+    done
+    chmod 644 "$FREETDS_SOURCE/scripts/build-native-libs.sh"
+fi
+
 # Read by macOS once, when the sandboxed app first launches and its container
 # is created: it moves Application Support/BerryDB into the container, where
 # DataDirectory.legacy() then finds it
 # (https://developer.apple.com/documentation/security/migrating-your-app-s-files-to-its-app-sandbox-container).
 cp deploy/container-migration.plist "$APP/Contents/Resources/container-migration.plist"
+
+# A root package (BERRYDB_PACKAGE_PATH) can have terms of its own beside the
+# license of this repository. They belong in the bundle before it is signed,
+# and a file that is named but missing stops the packaging here.
+if [ -n "${BERRYDB_PACKAGE_TERMS:-}" ]; then
+    cp "$BERRYDB_PACKAGE_TERMS" "$APP/Contents/Resources/"
+fi
 
 # SPM resource bundles (localization etc.) must ship inside the app. The
 # generated Bundle.module looks in the .app folder itself

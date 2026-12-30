@@ -359,7 +359,7 @@ check("the sandboxed ssh check holds no secret and no environment",
 # keep them: release.yml before it publishes, app-store.yml also after a
 # failed upload, which may have arrived.
 { "deploy/release.sh" => ["scripts/build-products.sh release", "notarize "],
-  "deploy/app-store.sh" => ["swift build -c release", "productbuild "] }.each do |path, (build_command, handed_over)|
+  "deploy/app-store.sh" => ["scripts/build-products.sh release", "productbuild "] }.each do |path, (build_command, handed_over)|
   lines = File.readlines(File.join(root, path)).map(&:strip).reject { |l| l.empty? || l.start_with?("#", "echo ") }
   at = ->(start) { lines.index { |l| l.start_with?(start) } }
   places = [at.(build_command), at.("make_symbols "), at.("verify_profile "), at.("keep_symbols "), at.(handed_over)]

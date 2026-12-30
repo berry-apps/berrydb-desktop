@@ -4,8 +4,12 @@
 # tarball, and scripts/fetch-freetds-source.sh downloads it for the release;
 # both refuse a file that does not match. FreeTDS publishes no signature, only
 # the .md5 file and, on GitHub, the SHA-256 of the release's assets.
+# The -library file is what scripts/fetch-freetds-source.sh --library makes from
+# that tarball for the App Store variant: the same files without those under the
+# GPL.
 # 1.6.7: computed from https://www.freetds.org/files/stable/freetds-1.6.7.tar.bz2,
 # equal to the digest GitHub lists for the same file in the project's release
 # v1.6.7; the file's MD5 equals the freetds-1.6.7.tar.bz2.md5 published next to
 # it.
 10a76d073545dba7d9e665d3f78080ae43e317d6034a1717549c9bf10a623e42  freetds-1.6.7.tar.bz2
+caabcdbfc9c533ccdfcb94a20de47b1d0619a44ba1f1188b62a233721c258367  freetds-1.6.7-library.tar.bz2

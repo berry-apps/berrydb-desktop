@@ -111,13 +111,11 @@ struct LicenseView: View {
             }
             // The usage bars added real height. Content below the fold of a
             // fixed-height sheet reads as hidden rather than scrollable, so
-            // the sheet's height is chosen to fit its content, scrolling
-            // stays off, and each wallet legend is capped at
-            // `Wallet.shownModelCount` models plus a row for the rest.
-            // The pending-deletion banner, the sign-in banner and the code
-            // step are not part of that fitted height, so they turn
-            // scrolling on rather than push the error line out of view.
-            .scrollDisabled(license.pendingDeletion == nil && !needsSignIn && license.signInStep == .email)
+            // the sheet's height is chosen to fit its content, and each wallet
+            // legend is capped at `Wallet.shownModelCount` models plus a row
+            // for the rest. Banners, the code step and longer texts can need
+            // more, and then it scrolls.
+            .scrollBounceBehavior(.basedOnSize)
             Divider()
             footer
         }
@@ -384,6 +382,11 @@ struct LicenseView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(working != nil || LicenseManager.signInCodeDigits(signInCode).isEmpty)
             }
+            if let terms = LicenseWording.trialTerms(
+                days: license.signInCodeResponse?.trialDays, unlocks: license.signInCodeResponse?.trialUnlocks
+            ) {
+                Text(terms).font(.caption2).foregroundStyle(.secondary)
+            }
             HStack(spacing: 12) {
                 Button(L("Send a New Code")) {
                     beginWork(.sendCode)
@@ -461,13 +464,20 @@ struct LicenseView: View {
     private var addCreditSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("Add AI credit")).font(.subheadline).fontWeight(.semibold)
-            Text(L("BerryDB is free to use. You only pay for the AI you actually use, billed at cost plus a small margin — BerryDB hosts and manages the AI infrastructure for you."))
+            Text(LicenseWording.creditNote(Self.showsAppStorePacks))
                 .font(.caption).foregroundStyle(.secondary)
 
             usageBreakdown
 
             #if APP_STORE
             AppStoreCreditSection(purchases: purchases)
+            // Credit belongs to the account. StoreKit does not give back a
+            // consumable that is finished, so signing in is what restores it.
+            // https://developer.apple.com/documentation/storekit/transaction/all
+            if showsActivateSection {
+                Text(L("Already bought credit? Sign in with the same email address."))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             #else
             HStack(spacing: 6) {
                 ForEach(Self.topupPresetsCents, id: \.self) { cents in

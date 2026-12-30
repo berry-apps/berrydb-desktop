@@ -4,7 +4,7 @@
 # the repository whose PATH puts stubs in front of swift, codesign, dsymutil,
 # size, dwarfdump, security, launchctl, productbuild, pkgutil, xcrun, xcodebuild and sw_vers. scripts/make_app.sh,
 # scripts/check-size.sh and scripts/check-resolved-pins.sh, which the script
-# runs by path, are stubs in that copy. Nothing here builds, signs, needs a certificate or reaches the
+# runs by path, are stubs in that copy; scripts/build-products.sh is the real one. Nothing here builds, signs, needs a certificate or reaches the
 # network. Every stub appends its arguments to calls.log, which the cases
 # assert on.
 set -eu
@@ -51,7 +51,7 @@ make_sandbox() {
   local dir="$1" file
   mkdir -p "$dir/deploy" "$dir/scripts/third-party" "$dir/MCP" "$dir/bin" "$dir/state"
   for file in deploy/app-store.sh deploy/sign.sh deploy/symbols.sh scripts/check-app-store-bundle.sh \
-    scripts/stamp-helper-info-plist.sh scripts/release-values.sh deploy/release-values.txt MCP/Info.plist; do
+    scripts/stamp-helper-info-plist.sh scripts/build-products.sh scripts/release-values.sh deploy/release-values.txt MCP/Info.plist; do
     [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$dir/$file"
   done
   cp "$ROOT"/deploy/*.entitlements "$dir/deploy/"
@@ -61,24 +61,25 @@ make_sandbox() {
   chmod +x "$dir/scripts/build-native-libs.sh"
 
   # swift build: records the configuration, scratch path and variant, and
-  # writes the two products. The helper's content stands for its embedded
+  # writes the product it is asked for. The helper's content stands for its embedded
   # Info.plist: the version from the stamped copy it was linked with, or
   # FAKE_HELPER_VERSION to model a helper left over from another build.
   stub "$dir" swift <<'STUB'
 #!/bin/bash
+echo "password of the Apple ID: ${APP_SPEC_PASSWORD:-none}" >> "$CALLS"
 echo "swift $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
 echo "native libraries: ${BERRYDB_NATIVE_LIBS:-none}" >> "$CALLS"
-config=debug scratch=.build
+config=debug scratch=.build product=""
 while [ $# -gt 0 ]; do
-  case "$1" in -c) config="$2"; shift ;; --scratch-path) scratch="$2"; shift ;; esac
+  case "$1" in -c) config="$2"; shift ;; --scratch-path) scratch="$2"; shift ;; --product) product="$2"; shift ;; esac
   shift
 done
 mkdir -p "$scratch/$config"
-echo app > "$scratch/$config/BerryApp"
+echo "$product" > "$scratch/$config/$product"
+chmod +x "$scratch/$config/$product"
+[ "$product" = berrydb-mcp ] || exit 0
 version="${FAKE_HELPER_VERSION:-$(plutil -extract CFBundleShortVersionString raw -o - "${BERRYDB_HELPER_INFO_PLIST:-/nonexistent}" 2>/dev/null || echo dev)}"
 printf '"CFBundleShortVersionString" = "%s";\n' "$version" > "$scratch/$config/berrydb-mcp"
-echo supervisor > "$scratch/$config/berrydb-ssh-supervisor"
-chmod +x "$scratch/$config/BerryApp" "$scratch/$config/berrydb-mcp" "$scratch/$config/berrydb-ssh-supervisor"
 STUB
 
   # codesign: a signing call remembers which entitlements file each path was
@@ -220,14 +221,15 @@ STUB
   cat > "$dir/scripts/make_app.sh" <<'STUB'
 #!/bin/sh
 set -eu
-echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}]" >> "$CALLS"
+echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}] [${BERRYDB_PACKAGE_TERMS:-}]" >> "$CALLS"
 echo "make_app $* [BERRYDB_BUILD_DIR=${BERRYDB_BUILD_DIR:-} BERRYDB_VERSION=${BERRYDB_VERSION:-} BERRYDB_BUILD=${BERRYDB_BUILD:-} BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
 B="${BERRYDB_BUILD_DIR:-.build}/$1"
-[ -x "$B/BerryApp" ] || { echo "Not built yet" >&2; exit 1; }
+PRODUCT="${BERRYDB_APP_PRODUCT:-BerryApp}"
+[ -x "$B/$PRODUCT" ] || { echo "Not built yet" >&2; exit 1; }
 APP=dist/BerryDB.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"
-cp "$B/BerryApp" "$APP/Contents/MacOS/BerryDB"
+cp "$B/$PRODUCT" "$APP/Contents/MacOS/BerryDB"
 cp "$B/berrydb-mcp" "$APP/Contents/Helpers/berrydb-mcp"
 cp "$B/berrydb-ssh-supervisor" "$APP/Contents/Helpers/berrydb-ssh-supervisor"
 echo tool > "$APP/Contents/Helpers/psql"
@@ -257,7 +259,7 @@ STUB
 import os, sys
 with open(os.environ["CALLS"], "a") as calls:
     calls.write("generate-notices " + " ".join(sys.argv[1:]) + "\n")
-    calls.write("variables: [%s] [%s]\n" % (os.environ.get("BERRYDB_PACKAGE_PATH", ""), os.environ.get("BERRYDB_APP_PRODUCT", "")))
+    calls.write("variables: [%s] [%s] [%s]\n" % tuple(os.environ.get(name, "") for name in ("BERRYDB_PACKAGE_PATH", "BERRYDB_APP_PRODUCT", "BERRYDB_PACKAGE_TERMS")))
 if os.environ.get("FAKE_NOTICES_OUTDATED") == "1":
     sys.exit("FAIL: the notices were written for other versions")
 STUB
@@ -266,7 +268,7 @@ STUB
   cat > "$dir/scripts/check-resolved-pins.sh" <<'STUB'
 #!/bin/bash
 echo "check-resolved-pins $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
-echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}]" >> "$CALLS"
+echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}] [${BERRYDB_PACKAGE_TERMS:-}]" >> "$CALLS"
 [ "${FAKE_PINS_MOVED:-}" = 1 ] && { echo "check-resolved-pins: swift-nio changed" >&2; exit 1; }
 exit 0
 STUB
@@ -300,14 +302,69 @@ else
   fail "a dry run succeeds" "$(cat "$D/out")"
 fi
 V="$TMP/variables"; make_sandbox "$V"
-run_store "$V" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.2.0 4201 \
+run_store "$V" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other BERRYDB_PACKAGE_TERMS=../TERMS.txt -- 1.2.0 4201 \
   && [ "$(grep -c '^variables: ' "$V/calls.log")" = 3 ] \
-  && [ "$(grep '^variables: ' "$V/calls.log" | sort -u)" = "variables: [] []" ] \
-  && pass "the checks and the packaging ignore a package path and an app product" \
-  || fail "the checks and the packaging ignore a package path and an app product" "$(cat "$V/calls.log" "$V/out")"
+  && [ "$(grep '^variables: ' "$V/calls.log" | sort -u)" = "variables: [] [] []" ] \
+  && pass "the checks and the packaging ignore the path, the product and the terms of another package" \
+  || fail "the checks and the packaging ignore the path, the product and the terms of another package" "$(cat "$V/calls.log" "$V/out")"
+# --root-package takes the package from the same variables. The path is absolute
+# or starts at the root of the repository, as for scripts/build-products.sh.
+for package in "$TMP/package" ../package; do
+  R="$TMP/root-package"; rm -rf "$R"; make_sandbox "$R"
+  mkdir -p "$TMP/package"; : > "$TMP/package/Package.swift"
+  run_store "$R" BERRYDB_PACKAGE_PATH="$package" BERRYDB_APP_PRODUCT=Other BERRYDB_PACKAGE_TERMS=TERMS.txt \
+    BERRYDB_BUILD_DIR=elsewhere -- --root-package 1.2.0 4201 \
+    && [ "$(grep '^variables: ' "$R/calls.log" | sort | uniq -c | sed 's/^ *//')" = "3 variables: [$package] [Other] [TERMS.txt]" ] \
+    && [ "$(cat "$R/dist/BerryDB.app/Contents/MacOS/BerryDB")" = Other ] \
+    && pass "--root-package checks, builds and packages the package $package" \
+    || fail "--root-package checks, builds and packages the package $package" "$(cat "$R/calls.log" "$R/out")"
+  # build-products.sh makes a relative scratch path absolute.
+  SCRATCH="$package/.build-app-store"
+  case "$package" in /*) BUILT="$SCRATCH" ;; *) BUILT="$(cd "$R" && pwd -P)/$SCRATCH" ;; esac
+  grep -qxF "swift build -c release --package-path $package --scratch-path $BUILT -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects --product Other [BERRYDB_APP_STORE=1]" "$R/calls.log" \
+    && grep -qxF "check-resolved-pins --scratch-path $SCRATCH --allow-removed sparkle [BERRYDB_APP_STORE=1]" "$R/calls.log" \
+    && grep -qF "make_app release [BERRYDB_BUILD_DIR=$SCRATCH " "$R/calls.log" \
+    && grep -qxF "dsymutil $SCRATCH/release/Other -o dist/BerryDB-1.2.0-4201-app-store.dSYM" "$R/calls.log" \
+    && [ -f "$TMP/package/.build-app-store/helper-info/1.2.0-4201/Info.plist" ] \
+    && pass "the build directory is in the package $package, whatever BERRYDB_BUILD_DIR says" \
+    || fail "the build directory is in the package $package, whatever BERRYDB_BUILD_DIR says" "$(cat "$R/calls.log" "$R/out")"
+  rm -rf "$TMP/package"
+done
+# The check of a package sees the signed app, and stops what fails it.
+R="$TMP/app-check"; make_sandbox "$R"; : > "$R/Package.swift"
+printf '#!/bin/sh\necho "app-check $*" >> "$CALLS"\nexit "${FAKE_CHECK_STATUS:-0}"\n' > "$R/check"; chmod +x "$R/check"
+CHECKED="BERRYDB_PACKAGE_PATH=. BERRYDB_APP_PRODUCT=Other BERRYDB_APP_CHECK=$R/check BERRYDB_UPLOAD=1"
+# shellcheck disable=SC2086
+run_store "$R" $CHECKED -- --root-package 1.2.0 4201 \
+  && grep -qxF "app-check dist/BerryDB.app" "$R/calls.log" \
+  && [ "$(grep -E '^(app-check|productbuild|codesign .*--sign) ' "$R/calls.log" | cut -d' ' -f1 | uniq)" = "codesign"$'\n'"app-check"$'\n'"productbuild" ] \
+  && pass "the check of a package runs between the signing and the installer" \
+  || fail "the check of a package runs between the signing and the installer" "$(cat "$R/calls.log" "$R/out")"
+: > "$R/calls.log"
+# shellcheck disable=SC2086
+run_store "$R" $CHECKED FAKE_CHECK_STATUS=1 -- --root-package 1.2.0 4201 \
+  && fail "an app that fails it is not sent to Apple" "the run succeeded" \
+  || { grep -q '^app-check ' "$R/calls.log" && ! grep -qE '^(productbuild|xcrun altool) ' "$R/calls.log" \
+    && pass "an app that fails it is not sent to Apple" \
+    || fail "an app that fails it is not sent to Apple" "$(cat "$R/calls.log" "$R/out")"; }
+: > "$R/calls.log"
+run_store "$R" BERRYDB_APP_CHECK="$R/check" -- 1.2.0 4201 && ! grep -q '^app-check ' "$R/calls.log" \
+  && pass "without --root-package the check is ignored" \
+  || fail "without --root-package the check is ignored" "$(cat "$R/calls.log" "$R/out")"
+# A run that asks for another package never falls back to this repository.
+for case in "BERRYDB_PACKAGE_PATH= BERRYDB_APP_PRODUCT=Other" "BERRYDB_PACKAGE_PATH=. BERRYDB_APP_PRODUCT=" \
+  "BERRYDB_PACKAGE_PATH=../none BERRYDB_APP_PRODUCT=Other"; do
+  R="$TMP/root-package"; rm -rf "$R"; make_sandbox "$R"; : > "$R/Package.swift"
+  # shellcheck disable=SC2086
+  run_store "$R" $case -- --root-package 1.2.0 4201 \
+    && fail "--root-package is refused with $case" "the run succeeded" \
+    || { grep -q "BERRYDB_PACKAGE_PATH\|BERRYDB_APP_PRODUCT\|no package in ../none" "$R/out" && [ ! -s "$R/calls.log" ] \
+      && pass "--root-package is refused with $case" \
+      || fail "--root-package is refused with $case" "$(cat "$R/out" "$R/calls.log")"; }
+done
 SWIFT="$(calls "$D" swift)"
-grep -q -- "build -c release --scratch-path .build-app-store -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
-  && ! grep -q -- "-c debug" <<<"$SWIFT" \
+[ "$SWIFT" = "$(printf 'swift build -c release --package-path . --scratch-path .build-app-store -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects --product %s [BERRYDB_APP_STORE=1]\n' \
+  BerryApp berrydb-mcp berrydb-ssh-supervisor)" ] \
   && pass "builds the release configuration of the App Store variant in its own scratch path" \
   || fail "builds the release configuration of the App Store variant in its own scratch path" "swift calls: $SWIFT"
 # Package.resolved decides every package version; a build that resolved
@@ -364,6 +421,9 @@ VALIDATE="$(grep -n '^xcrun altool --validate-app ' "$D/calls.log" | cut -d: -f1
 grep -qF "xcrun altool --validate-app -f dist/BerryDB-1.2.0.pkg -t macos -u release@example.com -p @env:APP_SPEC_PASSWORD --output-format json [password in env: yes]" "$D/calls.log" \
   && pass "validates the package, reading the password from the environment" \
   || fail "validates the package, reading the password from the environment" "$(calls "$D" xcrun)"
+[ "$(grep '^password of the Apple ID: ' "$D/calls.log" | sort -u)" = "password of the Apple ID: none" ] \
+  && pass "the build does not get the password" \
+  || fail "the build does not get the password" "$(cat "$D/calls.log")"
 grep -qF "$SECRET" "$D/calls.log" "$D/out" \
   && fail "the password never appears in an argument or the output" "$(grep -F "$SECRET" "$D/calls.log" "$D/out")" \
   || pass "the password never appears in an argument or the output"
