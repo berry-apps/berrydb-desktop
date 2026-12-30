@@ -88,8 +88,12 @@ extension WorkspaceViewModel {
     /// `operation` has returned.
     ///
     /// Closing the tab alone neither asks nor stops the work, as with a
-    /// backup. A step that ends the connection cancels it and waits about two
-    /// seconds at the most. The question says that no file is saved then, so
+    /// backup. The same holds for the window while another tab has a window of
+    /// its own. A screen whose work is of no use without its tab stops it once
+    /// that tab is gone from `tabs`, which it is in both cases.
+    ///
+    /// A step that ends the connection cancels it and waits about two seconds
+    /// at the most. The question says that no file is saved then, so
     /// `operation` has to notice the cancelling and remove what it has written.
     /// It also says itself what went wrong.
     ///

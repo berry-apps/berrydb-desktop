@@ -95,7 +95,7 @@ public struct WorkspaceScreen: Identifiable {
 /// The screens every workspace offers.
 @MainActor
 public enum WorkspaceScreens {
-    public static private(set) var all: [WorkspaceScreen] = [.schemaBaseline, .routines]
+    public static private(set) var all: [WorkspaceScreen] = [.schemaBaseline, .routines, .accessCompare]
 
     /// Which names, descriptions and other entries of a database the added
     /// screens show, beside those that the workspace shows itself. An export
@@ -160,6 +160,30 @@ extension WorkspaceScreen {
         screen.menuTitle = L("Routines…")
         screen.subtitle = L("Functions, procedures and triggers, and the tables they use")
         screen.action = "routines"
+        screen.staysInMainWindow = true
+        return screen
+    }
+
+    /// The accounts of two saved connections, none of which has to be open.
+    @MainActor static var accessCompare: WorkspaceScreen {
+        var screen = WorkspaceScreen(
+            id: accessCompareID, title: L("Compare Users and Privileges"), systemImage: "person.line.dotted.person", menu: .database,
+            isEnabled: { _ in true },
+            onOpen: { $0.openAccessCompare() },
+            // The assistant can be off for the connection on either side, and
+            // it is given no name of an account.
+            facts: { _ in
+                ["The comparison of the users and privileges of two connections.", "Neither they nor what differs is given here."]
+            },
+            content: { viewModel, _, close in
+                AnyView(Group {
+                    if let model = viewModel.accessCompare { AccessCompareView(model: model, onClose: close) }
+                })
+            }
+        )
+        screen.menuTitle = L("Compare Users and Privileges…")
+        screen.subtitle = L("What the accounts of two servers may do")
+        screen.action = "compare_users"
         screen.staysInMainWindow = true
         return screen
     }

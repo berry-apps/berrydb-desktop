@@ -315,6 +315,10 @@ struct WorkspaceScreenModuleTests {
         // Nothing is read, and without a connection nothing can be.
         #expect(model.cost == nil && model.result == nil && model.way == nil)
         #expect(!model.isRunning && !model.canStart && !model.canGoOn && !model.canPause)
+        // A screen can say that none may begin now.
+        let mayBegin = model.mayBegin()
+        model.mayBegin = { false }
+        #expect(mayBegin && !model.canStart)
         for act in [model.start, model.goOn, model.pause, model.stop, model.close] { act() }
         #expect(ListRow(list: "values", place: 1) == ListRow(list: "values", place: 1))
     }

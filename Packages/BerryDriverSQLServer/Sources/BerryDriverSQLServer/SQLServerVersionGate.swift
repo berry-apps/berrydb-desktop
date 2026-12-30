@@ -85,6 +85,16 @@ enum SQLServerVersionGate {
         return [5, 8, 12].contains(edition) ? .max : majorVersion(of: productVersion).map { Int64($0) }
     }
 
+    /// The version where it tells which privileges the server has: on the
+    /// on-premises engine alone. Azure SQL Database, SQL Managed Instance and
+    /// Fabric all report 12 and have the features of the newest server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
+    static func onPremisesVersion(productVersion: String?, engineEdition: String?) -> String? {
+        guard let edition = Int(engineEdition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""),
+              onPremisesEngineEditions.contains(edition), majorVersion(of: productVersion) != nil else { return nil }
+        return productVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The number before the first dot. Nil when it cannot be read.
     private static func majorVersion(of productVersion: String?) -> Int? {
         let text = productVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", major = text.prefix { $0 != "." }

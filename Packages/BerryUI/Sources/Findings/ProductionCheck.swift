@@ -52,6 +52,9 @@ final class ProductionCheck {
         (isReading, isChoosing, failure) = (true, false, nil)
         let before = turn
         task = Task { [read, weak self] in
+            // A stop can come before this has its turn, and `begin` would take
+            // it back.
+            guard !Task.isCancelled else { return }
             // What went wrong is in `failure`.
             try? await read()
             // It can be refused before it begins.

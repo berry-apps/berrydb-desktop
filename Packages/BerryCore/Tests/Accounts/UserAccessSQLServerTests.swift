@@ -113,19 +113,125 @@ struct UserAccessSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func sqlServerNamesWhatTheReaderLacks(server: TestServer) async throws {
         let server = try await AccountServer(server)
-        let name = server.name("reader"), password = AccountServer.password()
+        let name = server.name("reader"), other = server.name("other"), database = server.name("seen"), password = AccountServer.password()
+        let (r, o, db) = (server.quoted(name), server.quoted(other), server.quoted(database))
         do {
-            try await server.run("CREATE LOGIN \(server.quoted(name)) WITH PASSWORD = N'\(password)'")
+            try await server.run(
+                "CREATE DATABASE \(db)", "CREATE LOGIN \(r) WITH PASSWORD = N'\(password)'", "CREATE LOGIN \(o) WITH PASSWORD = N'\(password)'",
+                "EXEC \(db).sys.sp_executesql N'CREATE USER \(r) FOR LOGIN \(r); GRANT VIEW DEFINITION TO \(r)'",
+                "EXEC \(db).sys.sp_executesql N'CREATE USER \(o) FOR LOGIN \(o); CREATE USER made WITHOUT LOGIN'"
+            )
             let session = try await server.manager.open(AccountServer.config(server.server, username: name, password: password, database: "master"))
             let listing = try await server.directory.accounts(on: session)
             #expect(listing.scope.missingPrivilege == "VIEW ANY DEFINITION")
             #expect(listing.scope.reader == AccountName(name))
+            // The user of a login that it does not see is no user without one.
+            let users = try await server.directory.accounts(on: session.requiring(database: database)).accounts
+                .filter { $0.name.database == database }
+            let hidden = try #require(users.first { $0.name.name == other }), made = try #require(users.first { $0.name.name == "made" })
+            #expect(hidden.hasHiddenLogin && hidden.canSignIn && hidden.kind == .databaseUser(orphaned: false))
+            #expect(!made.hasHiddenLogin && !made.canSignIn && made.kind == .databaseUser(orphaned: false))
+            #expect(!users.contains { $0.name.name == name })
             await server.manager.close(session.id)
         } catch {
             Issue.record(error)
         }
         await server.connections.closeAll()
-        await server.clean("DROP LOGIN \(server.quoted(name))")
+        await server.clean(
+            "ALTER DATABASE \(db) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE \(db)", "DROP LOGIN \(r)", "DROP LOGIN \(o)"
+        )
+        await server.close()
+    }
+
+    /// What everybody holds by installation is no finding, in the databases of
+    /// the server and in a new one.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func sqlServerIsNotOpenFromTheStart(server: TestServer) async throws {
+        let server = try await AccountServer(server), database = server.name("fresh")
+        do {
+            try await server.run("CREATE DATABASE \(server.quoted(database))")
+            for name in ["master", "msdb", "tempdb", database] {
+                let session = try await server.manager.open(AccountServer.config(
+                    server.server, username: server.server.username, password: server.server.password, database: name
+                ))
+                let review = try await server.directory.review(on: session)
+                #expect(review.risks.filter { $0.kind == .openToEveryone } == [], "\(name)")
+                await server.manager.close(session.id)
+            }
+        } catch {
+            Issue.record(error)
+        }
+        await server.connections.closeAll()
+        await server.clean(
+            "USE [master]", "ALTER DATABASE \(server.quoted(database)) SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+            "DROP DATABASE \(server.quoted(database))"
+        )
+        await server.close()
+    }
+
+    /// An administrator is shown every part. The holder of the grants asks for
+    /// the same and is told what it does not see.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func sqlServerReviewsAllLogins(server: TestServer) async throws {
+        let server = try await AccountServer(server)
+        let login = server.name("runner"), user = server.name("us]er"), database = server.name("trusted"), password = AccountServer.password()
+        let role = server.name("team")
+        let (l, u, r, db) = (server.quoted(login), server.quoted(user), server.quoted(role), server.quoted(database))
+        func held(_ session: Session, in database: String) async throws -> HeldAccess {
+            try await server.directory.reading(session) { dialect, querying in
+                let reviewing = try #require(dialect as? any AccessReviewing)
+                return try await reviewing.heldAccess(querying, scope: dialect.accessScope(querying, database: database))
+            }
+        }
+        do {
+            try await server.run(
+                "CREATE DATABASE \(db)", "ALTER DATABASE \(db) SET TRUSTWORTHY ON", "CREATE TABLE \(db).dbo.orders (id int)",
+                "CREATE LOGIN \(l) WITH PASSWORD = N'\(password)'",
+                "EXEC \(db).sys.sp_executesql N'CREATE USER \(u) FOR LOGIN \(l); GRANT SELECT ON dbo.orders TO \(u)'",
+                "EXEC \(db).sys.sp_executesql N'CREATE ROLE readers AUTHORIZATION \(u)'",
+                "CREATE SERVER ROLE \(r) AUTHORIZATION \(l)",
+                "USE [master]", "CREATE USER \(u) FOR LOGIN \(l)", "GRANT EXECUTE ON xp_cmdshell TO \(u)"
+            )
+            let all = try await held(server.session, in: database)
+            // The images are Linux, which does not have the programs.
+            #expect(all.gaps.filter { $0.cause != .notChosen } == [
+                AccessGap(.signInRules, .notRead), AccessGap(.otherKinds, .notRead), AccessGap(.programs, .reason(.engineHasNone)),
+            ])
+            #expect(all.version?.contains(".") == true)
+            #expect(all.gaps.contains(AccessGap(.database("master"), .notChosen)))
+            #expect(!all.gaps.contains(AccessGap(.database(database), .notChosen)))
+            #expect(all.trustedDatabases.contains(TrustedDatabase(database, isOwnerAdministrator: true)))
+            #expect(all.signIn.first { $0.account == AccountName(login) }
+                == SignInFacts(AccountName(login), expiry: .never, followsPolicy: true))
+            #expect(!all.grants.contains { $0.grant.object.database == "master" })
+            let team = AccessObject(.principal, name: role, classWord: "SERVER ROLE")
+            #expect(all.grants.contains(HeldGrant(AccessGrant(AccountName(login), [], on: team, kind: .owned))))
+            let readers = AccessObject(.principal, database: database, name: "readers", classWord: "ROLE")
+            #expect(all.grants.contains(HeldGrant(AccessGrant(AccountName(user, database: database), [], on: readers, kind: .owned))))
+            let tables = AccessObject(.table, database: database, schema: "dbo")
+            let reading = AccessGrant(AccountName(user, database: database), ["SELECT"], on: tables)
+            #expect(all.grants.contains(HeldGrant(reading, count: 1, example: "orders")))
+
+            let session = try await server.manager.open(AccountServer.config(server.server, username: login, password: password, database: "master"))
+            let some = try await held(session, in: database)
+            let missing = AccessGap.Cause.reason(.missingRight("VIEW ANY DEFINITION"))
+            for subject in [AccessGap.Subject.accounts, .signIn, .trustedDatabases] {
+                #expect(some.gaps.contains(AccessGap(subject, missing)))
+            }
+            // Everybody is told the version.
+            #expect(some.version == all.version)
+            #expect(some.trustedDatabases.first { $0.name == database }?.isOwnerAdministrator != false)
+            #expect(some.gaps.contains(AccessGap(.programs, .reason(.engineHasNone))))
+            #expect(some.gaps.contains(AccessGap(.otherDatabases, .reason(.missingRight("ALTER ANY DATABASE")))))
+            await server.manager.close(session.id)
+        } catch {
+            Issue.record(error)
+        }
+        await server.connections.closeAll()
+        await server.clean(
+            "USE [master]", "DROP USER \(u)", "ALTER DATABASE \(db) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE \(db)",
+            "DROP SERVER ROLE \(r)", "DROP LOGIN \(l)"
+        )
         await server.close()
     }
 }

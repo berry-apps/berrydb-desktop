@@ -22,14 +22,17 @@ extension ViewColumns {
             isFoundInText
                 ? Evidence(count: .estimate, source: .definitionText, readAt: readAt) : Evidence(count: .exact, source: .catalog, readAt: readAt)
         case .notKnown(let gap):
-            Evidence(count: .notCounted, readAt: readAt, reason: Self.reason(gap))
+            // To describe a view, every server that refuses it wants this one.
+            Evidence(count: .notCounted, readAt: readAt, reason: Evidence.Reason(gap, needing: "SELECT"))
         }
     }
+}
 
-    private static func reason(_ gap: RoutineGap) -> Evidence.Reason {
-        switch gap {
-        // To describe a view, every server that refuses it wants this one.
-        case .missingRight(let right): .missingRight(right ?? "SELECT")
+extension Evidence.Reason {
+    /// - Parameter right: the one that a refusal without a name stands for.
+    package init(_ gap: RoutineGap, needing right: String) {
+        self = switch gap {
+        case .missingRight(let named): .missingRight(named ?? right)
         case .failed(let code): .serverError(code: code)
         case .locked, .notReadYet: .stoppedByServer
         case .unknown: .unknown

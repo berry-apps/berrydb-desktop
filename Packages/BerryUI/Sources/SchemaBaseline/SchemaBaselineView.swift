@@ -207,10 +207,9 @@ private struct SchemaBaselineChooser: View {
             if others.isEmpty {
                 caption(L("There is no other connection of the same engine."))
             } else {
-                Picker(L("Connection"), selection: $other) {
-                    Text(L("Choose a connection")).tag(UUID?.none)
-                    ForEach(others) { profile in Text(SchemaCompareText.label(of: profile, among: others)).tag(UUID?.some(profile.id)) }
-                }
+                ConnectionPicker(
+                    title: L("Connection"), connections: others, label: { SchemaCompareText.label(of: $0, among: others) }, selection: $other
+                )
                 caption(L("Its schema is copied once. The baseline does not follow it."))
             }
         }

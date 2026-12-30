@@ -71,6 +71,13 @@ public final class ReadingModel {
     /// What came out, with the columns that the table had, and whether the
     /// numbers are in the store.
     @ObservationIgnored var onEnd: @MainActor (ReadingResult, [ColumnInfo]?, _ isKept: Bool) -> Void = { _, _, _ in }
+    /// Whether a reading may begin or go on now. A screen can say no, also
+    /// while a question is open: it is asked again after the answer. A reading
+    /// that runs is not ended by it, and its result stays.
+    ///
+    /// It has to read observable state. The panel asks it while it is drawn and
+    /// does not observe the closure, so its buttons follow only what is read.
+    @ObservationIgnored public var mayBegin: @MainActor () -> Bool = { true }
     @ObservationIgnored let work: Work
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
@@ -120,9 +127,11 @@ public final class ReadingModel {
         return result == nil
     }
 
-    public var canStart: Bool { isChoosing && chosen != nil && !isClosed }
+    public var canStart: Bool { isChoosing && chosen != nil && !isClosed && mayBegin() }
     /// The reading ended before the table did, and can go on from there.
-    public var canGoOn: Bool { !isRunning && !isStopped && !isClosed && result?.mark != nil }
+    public var canGoOn: Bool { isPaused && mayBegin() }
+    /// The place to go on from is there, also while no reading may begin.
+    var isPaused: Bool { !isRunning && !isStopped && !isClosed && result?.mark != nil }
     /// Only a reading in parts has places to go on from.
     public var canPause: Bool { canStop && way == .parts }
     /// Not once its last result is there, while the columns are still read: a
@@ -182,9 +191,10 @@ public final class ReadingModel {
         if offers.count == 1 { way = offers[0].way }
     }
 
-    /// Forgets what was found, and asks anew what a reading takes.
+    /// Forgets what was found, and asks anew what a reading takes. What was
+    /// found stays while no other reading may begin.
     func startOver() {
-        guard !isRunning else { return }
+        guard !isRunning, mayBegin() else { return }
         (cost, result, isKept, isStopped) = (nil, nil, nil, false)
         load()
     }
@@ -213,9 +223,13 @@ public final class ReadingModel {
             action: ReadingText.action(reading), cost: cost, way: way, limits: allowedLimits
         )
         asking = Task {
-            isApproved = await work.ask(question)
+            let agrees = await work.ask(question)
             asking = nil
-            if isApproved, !isClosed { run(way, from: mark) }
+            guard agrees, !isClosed, mayBegin() else { return }
+            // Only now: a yes to a reading that did not begin is not one to a
+            // later reading.
+            isApproved = true
+            run(way, from: mark)
         }
     }
 
@@ -283,7 +297,7 @@ public final class ReadingModel {
         (isRunning, isEnding, listed) = (false, false, nil)
         guard let result, let end = result.end else { return }
         if case .notInParts(let left) = end { show(left) }
-        work.say(ReadingText.spokenEnd(of: result, for: reading, isPaused: canGoOn))
+        work.say(ReadingText.spokenEnd(of: result, for: reading, isPaused: isPaused))
         // Without the columns nobody could tell later whether they changed.
         let isStored = if let columns, let keep = work.keep, canBeKept(result) { await keep(result, columns) } else { false }
         if result.numbers.contains(where: { $0.value != nil }) { isKept = isStored }

@@ -79,32 +79,20 @@ extension WorkspaceViewModel {
         return store
     }
 
-    /// What a side connects with. The saved profile is left as it is, also
-    /// when a bookmark was renewed: the next connect does that.
+    /// What a side connects with.
     func reading(_ side: SchemaCompareModel.Side, as place: SchemaComparison.Side) async throws -> SchemaSidesReader.Side {
         // A past state and a file have nothing to connect to.
         guard let chosen = side.writable else { throw CancellationError() }
-        let profile: ConnectionProfile
         do {
-            profile = try await verified(chosen)
+            let ready = try await prepared(chosen)
+            return SchemaSidesReader.Side(
+                config: ready.config, profileID: ready.profileID, isProduction: ready.isProduction, schemas: side.schemas,
+                tokens: ready.tokens
+            )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw SchemaSidesReader.SideFailure(side: place, error: error)
-        }
-        let secrets = await storedSecrets(of: profile)
-        try Task.checkCancellation()
-        switch ProfileFileAccess.open(profile) {
-        case let .success(access):
-            if let missing = SSHConfigAccess.missing(for: access.effective) {
-                let refusal = SchemaSidesReader.Refusal(errorDescription: missing.message(for: profile))
-                throw SchemaSidesReader.SideFailure(side: place, error: refusal)
-            }
-            return SchemaSidesReader.Side(
-                config: secrets.config(for: access.effective), profileID: profile.id,
-                isProduction: profile.isProduction, schemas: side.schemas, tokens: access.tokens
-            )
-        case let .failure(needed):
-            let reason = L("BerryDB needs permission to open \(needed.lastPath). Open this connection once and choose the file again.")
-            throw SchemaSidesReader.SideFailure(side: place, error: SchemaSidesReader.Refusal(errorDescription: reason))
         }
     }
 }

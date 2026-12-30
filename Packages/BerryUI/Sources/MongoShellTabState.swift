@@ -52,14 +52,21 @@ public final class MongoShellTabState: Identifiable {
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
     public var artifactID: UUID?
-    /// The session passed to the most recent `run(session:applyWrites:)` call,
-    /// kept only so `cancel()` can also tell the connection to abort the
-    /// in-flight request server-side (`DataSourceConnection.cancelCurrentQuery()`)
-    /// — cancelling the local buffer alone stops consumption but leaves the
-    /// server-side query running, unlike SQL's `EditorDocument.cancel()`.
-    private var lastSession: DataSourceSession?
     /// Cancelled by Stop. The writes ask for that before each document.
     private var runTask: Task<Void, Never>?
+    /// The statements of the run in progress. A plan is not a run.
+    @ObservationIgnored private var running: [MongoShellStatement] = []
+    /// Whether the run in progress has a statement that writes, as in
+    /// `EditorDocument`. Read from the statements on each call.
+    var isChangingData: Bool {
+        running.contains { statement in
+            guard let action = try? MongoShellResolver.resolve(statement) else { return false }
+            return switch action {
+            case .query(let query): !DataSourceWriteGate.operations(for: query).isEmpty
+            case .write, .writeMany: true
+            }
+        }
+    }
 
     public init(id: UUID = UUID(), title: String, text: String = "") {
         self.id = id
@@ -92,7 +99,6 @@ public final class MongoShellTabState: Identifiable {
     ) {
         guard !isRunning else { return }
         isRunning = true
-        lastSession = session
         results = []
         selectedResultID = nil
 
@@ -114,6 +120,7 @@ public final class MongoShellTabState: Identifiable {
                 onComplete?()
                 return
             }
+            self.running = statements
             for statement in statements {
                 if Task.isCancelled { break }
                 let state = await self.appendAndRun(script: statement.rawText, session: session) { buffer in
@@ -122,6 +129,8 @@ public final class MongoShellTabState: Identifiable {
                     case .query(let query):
                         if let stream = await DataSourceWriteGate.stream(query, on: session, presenter: presenter) {
                             buffer.consume(stream)
+                            // Stop before there was a stream to end.
+                            if Task.isCancelled { buffer.cancel() }
                             await buffer.waitUntilFinished()
                         } else {
                             buffer.show(DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled), of: 1)
@@ -135,6 +144,7 @@ public final class MongoShellTabState: Identifiable {
                 if case .failed = state { break }
                 if state == .cancelled { break }
             }
+            self.running = []
             self.isRunning = false
             onComplete?()
         }
@@ -169,10 +179,11 @@ public final class MongoShellTabState: Identifiable {
         return result.buffer.state
     }
 
+    /// Ends the stream of this tab, and with it the query in the driver. Other
+    /// tabs send theirs on the same connection, so that is not asked to stop.
     public func cancel() {
         runTask?.cancel()
         results.last?.plan?.buffer.cancel()
-        lastSession?.connection.cancelCurrentQuery()
         results.last?.buffer.cancel()
     }
 
@@ -257,7 +268,6 @@ public final class MongoShellTabState: Identifiable {
         results = [result]
         selectedResultID = id
         isRunning = true
-        lastSession = nil
         runTask = Task { [weak self] in
             var reading: PlanResult.Reading?
             var events: [ResultEvent] = []

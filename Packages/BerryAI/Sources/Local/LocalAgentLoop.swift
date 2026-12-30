@@ -95,6 +95,11 @@ public final class LocalAgentLoop {
     private static let schemaParameters =
         #"{"type":"object","properties":{"tables":{"type":"array","items":{"type":"string"},"description":"Names of tables. Leave out to list all tables."}}}"#
 
+    /// Called right before a tool runs, without an outcome, and again with it
+    /// and whether the model gets only the start of it. Not for a call that is
+    /// answered without running the tool.
+    var onToolRun: ((AIToolCall, _ ended: (outcome: ToolOutcome, isCut: Bool)?) -> Void)?
+
     private let provider: any LocalCompletionProvider
     private let executor: any AIToolExecutor
     private var toolCalls = 0
@@ -251,9 +256,12 @@ public final class LocalAgentLoop {
         if let lastCall, lastCall.name == name, lastCall.args == call.args { return "You have already got this result." }
         lastCall = call
         guard room > 0 else { return "There is no room for more results. Answer from those you have." }
+        onToolRun?(call, nil)
         let outcome = await executor.execute(call)
+        let whole = outcome.resultJSON ?? outcome.status, limit = min(room, Self.maxToolResultChars)
+        onToolRun?(call, (outcome: outcome, isCut: whole.count > limit))
         try Task.checkCancellation()
-        let result = Self.cut(outcome.resultJSON ?? outcome.status, to: min(room, Self.maxToolResultChars))
+        let result = Self.cut(whole, to: limit)
         room -= result.count
         results.append("\(name): \(result)")
         return result

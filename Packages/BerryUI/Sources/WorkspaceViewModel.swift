@@ -250,6 +250,17 @@ public struct EditorGroup: Identifiable, Sendable {
     public var activeTabID: String?
 }
 
+/// Whether one version of an artifact could be opened, and why not.
+enum OpenedResult: Sendable, Equatable {
+    case opened
+    /// This Mac deleted the version, or the artifact with all of them.
+    case noLongerKept
+    /// Nothing to open in this window: the object is not in the open
+    /// database, the artifact belongs to another connection, a newer version
+    /// of the app wrote it, or the store could not be read.
+    case notFound
+}
+
 /// One row of the split grid: a horizontal strip of groups. Rows
 /// stack vertically, so the whole layout is a rows-of-columns grid like VS Code
 /// — "split right" adds a column to a row, "split down" adds a new row.
@@ -592,6 +603,8 @@ public final class WorkspaceViewModel {
     /// who may do what, and the session list has a time limit for its
     /// answer. Replaced by tests.
     @ObservationIgnored var accountConnections = MetadataConnections(purpose: .monitor)
+    /// Makes the pool for one review of all accounts. Replaced by tests.
+    @ObservationIgnored var openReviewConnections: @Sendable () -> MetadataConnections = { MetadataConnections(purpose: .monitor) }
     /// One connection per open session for its diagrams, apart from the
     /// catalog connection: a pass holds that one from its first statement to
     /// its last, and a diagram would open only after it. Replaced by tests.
@@ -1001,8 +1014,14 @@ public final class WorkspaceViewModel {
     /// the pool opens none again, for any session, so a turn still running
     /// gets the card. Nothing else stops them, because the view model is not
     /// released with its window (see `WindowCloseObserver`).
+    ///
+    /// The tools and screens of the window close with it, so each ends what
+    /// it runs as when its tab is closed. A tab in a window of its own can
+    /// open more of them, which brings the window back, so they end each time
+    /// it closes.
     public func closeWorkspace() {
-        guard !isClosed else { return }
+        guard !isClosed else { return closeScreensOfWindow() }
+        let ending = tabsEnding(with: .closingWindow)
         let showedSSHQuestions = sshPlace == nil
         isClosed = true
         // Nobody is left to see how a sign-in goes on. One that was started
@@ -1015,11 +1034,9 @@ public final class WorkspaceViewModel {
         saveEditorTexts()
         // The app quits with its last window, which would end the work in the
         // middle. While a tab in a window of its own still uses the
-        // connection, only what the question named stops.
+        // connection, only what runs in the tabs of this one stops.
         let isLast = detachedTabIDs.isEmpty
-        cancelRunningWork(on: session, in: isLast ? nil : tabsEnding(with: .closingWindow).filter {
-            unsavedItems(of: $0, before: .closingWindow).contains(where: \.isRunning)
-        })
+        cancelRunningWork(on: session, in: isLast ? nil : ending.filter { stopsWithWindow($0) })
         // A tab in a window of its own still reads what is stored of
         // `graphPlace`.
         graphSession = nil
@@ -1043,6 +1060,7 @@ public final class WorkspaceViewModel {
         // Insights has no window of its own.
         relationshipRows.close()
         let routines = closeRoutines()
+        closeScreensOfWindow()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -1062,6 +1080,25 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Closes the tools and screens that have no window of their own. The panes
+    /// stay as they are: another tab would come to the front in them, and read.
+    private func closeScreensOfWindow() {
+        for tab in screensOfWindow { disposeTab(tab.id) }
+    }
+
+    /// Whether what runs in `tab` stops with the window while a tab in a window
+    /// of its own goes on with the connection.
+    private func stopsWithWindow(_ tab: WorkspaceTab) -> Bool {
+        if unsavedItems(of: tab, before: .closingWindow).contains(where: \.isRunning) { return true }
+        return switch tab {
+        case .table, .editor: !mayLoseTransactionWithRead(of: tab)
+        case .collection, .dynamoDBQuery, .mongoShell, .qdrantQuery, .elasticsearchQuery: true
+        // Closed apart from this.
+        case .diagram, .object, .tool, .screen: false
+        case .alterTable, .mermaidDiagram, .chart: false
+        }
+    }
+
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
     /// Without one a session that has no tunnel is left alone, but for the
@@ -1072,6 +1109,7 @@ public final class WorkspaceViewModel {
         closeTunnel()
         productionCheck.forget()
         productionRoutines.forget()
+        usersModel.review.forget()
         routinesModel.forgetHits()
         guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
         // What it refreshes is off the screen, over closed connections.
@@ -3628,6 +3666,7 @@ public final class WorkspaceViewModel {
         tableFindings = nil
         productionCheck.forget()
         productionRoutines.forget()
+        usersModel.review.forget()
         routinesModel.forgetHits()
         graphChangedAt = nil
         (storedSchema, statisticsReadAt, statisticsFailedAt) = (nil, nil, nil)
@@ -5055,6 +5094,19 @@ public final class WorkspaceViewModel {
         schemaCompare = nil
     }
 
+    /// The comparison of accounts, while its tab is open.
+    private(set) var accessCompare: AccessCompareModel?
+
+    func openAccessCompare() {
+        accessCompare = makeAccessCompare()
+    }
+
+    /// Stops both readings, whose connections are their own and close then.
+    private func closeAccessCompare() {
+        accessCompare?.close()
+        accessCompare = nil
+    }
+
     /// The baseline of the open connection, while its tab is open.
     private(set) var schemaBaselineScreen: SchemaBaselineModel?
 
@@ -5548,6 +5600,9 @@ public final class WorkspaceViewModel {
             cancelConnecting()
             Self.openWorkspaces.remove(self)
             cancelRunningWork(on: session)
+            // The page of an object can have opened them since the main window
+            // closed.
+            closeScreensOfWindow()
             startTeardown(endOfSession())
         }
     }
@@ -5801,6 +5856,8 @@ public final class WorkspaceViewModel {
             closeSchemaCompare()
         case .screen(WorkspaceScreen.schemaBaselineID):
             closeSchemaBaseline()
+        case .screen(WorkspaceScreen.accessCompareID):
+            closeAccessCompare()
         case .screen(WorkspaceScreen.routinesID):
             routinesModel.reset()
             // Nobody could stop it or see that it goes on.
@@ -5825,6 +5882,7 @@ public final class WorkspaceViewModel {
                 productionCheck.stop()
                 relationshipRows.close()
             }
+            if kind == .users { usersModel.review.stop(isByPerson: false) }
         case .screen, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -5880,6 +5938,7 @@ public final class WorkspaceViewModel {
         closeProcessList()
         closeSchemaCompare()
         closeSchemaBaseline()
+        closeAccessCompare()
         closeStatementList()
     }
 
@@ -6419,6 +6478,9 @@ public final class WorkspaceViewModel {
  // MARK: - Artifacts
 
     public private(set) var artifacts: [Artifact] = []
+    /// The tabs opened for one version of an artifact, by the ID of the
+    /// version.
+    @ObservationIgnored private var openedVersions: [ArtifactVersion.ID: OpenedVersion] = [:]
 
     public func refreshArtifacts() {
         guard let profileID = activeProfileID else { artifacts = []; return }
@@ -6482,8 +6544,10 @@ public final class WorkspaceViewModel {
     /// The active tab's raw text/JSON, for any of the three query/tab kinds
     /// an artifact can be saved from — unlike `activeEditorSQL` (SQL-only,
     /// used by "Save Query…"), this also covers Mongo shell/Qdrant tabs.
-    public var activeArtifactPayload: String? {
-        switch activeTab {
+    public var activeArtifactPayload: String? { activeTab.flatMap { artifactPayload(of: $0) } }
+
+    private func artifactPayload(of tab: WorkspaceTab) -> String? {
+        switch tab {
         case .editor(let document): document.text
         case .mongoShell(let state): state.text
         case .qdrantQuery(let state): state.rawJSON
@@ -6546,24 +6610,7 @@ public final class WorkspaceViewModel {
     public func openArtifact(_ artifact: Artifact) {
         switch artifact.kind {
         case .table, .view, .trigger, .function:
-            // Schema-object artifact: needs a live `SchemaObject` with a
-            // matching id. `objects` is empty until the schema has loaded, so
-            // an early click (or a renamed/dropped object) silently no-ops.
-            guard let objectRef = artifact.objectRef else {
-                DiagnosticLog.default.event(
-                    "artifact open failed",
-                    detail: "kind=\(artifact.kind) has no objectRef title=\(artifact.title)"
-                )
-                return
-            }
-            guard let object = objects.first(where: { $0.id == objectRef }) else {
-                DiagnosticLog.default.event(
-                    "artifact open failed",
-                    detail: "objectRef=\(objectRef) not among \(objects.count) loaded objects title=\(artifact.title)"
-                )
-                return
-            }
-            select(object)
+            _ = selectObject(of: artifact)
             return
         case .other:
             DiagnosticLog.default.event(
@@ -6585,33 +6632,14 @@ public final class WorkspaceViewModel {
         // An already-open tab for this artifact is only re-focused. Logged
         // because this path is otherwise indistinguishable from a no-op: if the
         // focus does not visibly land, the click looks ignored.
-        for tab in tabs {
-            switch tab {
-            case .editor(let document) where document.artifactID == artifact.id:
-                DiagnosticLog.default.event(
-                    "artifact refocus existing tab", detail: "tab=\(tab.id)"
-                )
-                activeTabID = tab.id
-                DiagnosticLog.default.event(
-                    "artifact refocus result",
-                    detail: "activeTabID=\(activeTabID ?? "nil") groups=\(groups.count)"
-                )
-                return
-            case .mongoShell(let state) where state.artifactID == artifact.id:
-                DiagnosticLog.default.event("artifact refocus existing tab", detail: "tab=\(tab.id)")
-                activeTabID = tab.id
-                return
-            case .qdrantQuery(let state) where state.artifactID == artifact.id:
-                DiagnosticLog.default.event("artifact refocus existing tab", detail: "tab=\(tab.id)")
-                activeTabID = tab.id
-                return
-            case .elasticsearchQuery(let state) where state.artifactID == artifact.id:
-                DiagnosticLog.default.event("artifact refocus existing tab", detail: "tab=\(tab.id)")
-                activeTabID = tab.id
-                return
-            default:
-                continue
-            }
+        if let tab = linkedTab(of: artifact) {
+            DiagnosticLog.default.event("artifact refocus existing tab", detail: "tab=\(tab.id)")
+            activeTabID = tab.id
+            DiagnosticLog.default.event(
+                "artifact refocus result",
+                detail: "activeTabID=\(activeTabID ?? "nil") groups=\(groups.count)"
+            )
+            return
         }
         DiagnosticLog.default.event(
             "artifact has no open tab yet",
@@ -6636,48 +6664,162 @@ public final class WorkspaceViewModel {
             return
         }
 
+        openTab(for: version, of: artifact, isLinked: true)
+    }
+
+    /// Opens an artifact as it was at one version, which can be older than
+    /// what its tab holds now. Text and results of an open tab are never
+    /// replaced: when the linked tab shows something else, the version gets a
+    /// tab of its own. That one is not linked, so what the assistant runs
+    /// there later is not added to this artifact.
+    @discardableResult
+    func openArtifact(id: UUID, version number: Int) -> OpenedResult {
+        func fail(_ reason: String, _ result: OpenedResult) -> OpenedResult {
+            DiagnosticLog.default.event("artifact open failed", detail: "\(reason) id=\(id.uuidString) version=\(number)")
+            return result
+        }
+        guard let store else { return fail("no store", .notFound) }
+        do {
+            guard let artifact = try store.artifact(id: id) else { return fail("no row", .noLongerKept) }
+            // An editor is stored under the open connection, and its text
+            // would run there.
+            guard activeProfileID == nil || artifact.profileID == activeProfileID else {
+                return fail("belongs to another connection", .notFound)
+            }
+            switch artifact.kind {
+            case .table, .view, .trigger, .function: return selectObject(of: artifact) ? .opened : .notFound
+            case .other, .unknown: return fail("kind=\(artifact.kind.rawValue)", .notFound)
+            case .editorTab, .mongoShell, .qdrantQuery, .elasticsearchQuery: break
+            }
+            guard let version = try store.artifactVersion(artifactID: id, versionNumber: number) else {
+                return fail("no version row", .noLongerKept)
+            }
+            let isNewest = try store.latestArtifactVersion(artifactID: id)?.id == version.id
+            let linked = linkedTab(of: artifact)
+            if let tab = tabOpened(for: version) {
+                activeTabID = tab.id
+            } else if isNewest, let linked, show(version, in: linked) {
+                activeTabID = linked.id
+            } else {
+                openTab(for: version, of: artifact, isLinked: isNewest && linked == nil)
+            }
+            return .opened
+        } catch {
+            return fail("store threw error=\(error)", .notFound)
+        }
+    }
+
+    /// What a tab showed when it was opened for a version.
+    private struct OpenedVersion {
+        let tabID: String
+        let results: [EditorResult.ID]
+    }
+
+    /// The tab opened for `version`, while it still shows it: another run or
+    /// an edit makes it a tab for something else.
+    private func tabOpened(for version: ArtifactVersion) -> WorkspaceTab? {
+        guard let opened = openedVersions[version.id], let tab = tabs.first(where: { $0.id == opened.tabID }),
+              holdsText(of: version, in: tab), resultIDs(in: tab) == opened.results
+        else { return nil }
+        return tab
+    }
+
+    /// Shows `version` in the linked `tab` where that replaces nothing, and
+    /// is false where it would. The assistant's rows do not go into the tab it
+    /// runs in, so an editor that holds the statement and has no results yet
+    /// is given them here.
+    private func show(_ version: ArtifactVersion, in tab: WorkspaceTab) -> Bool {
+        guard holdsText(of: version, in: tab) else { return false }
+        guard case .editor(let document) = tab else { return true }
+        let stored = Self.storedResults(of: version)
+        guard !stored.isEmpty else { return true }
+        guard document.results.isEmpty, !document.isRunning else { return false }
+        document.loadSnapshotResults(stored)
+        remember(tab, for: version)
+        return true
+    }
+
+    /// The assistant joins the statements it ran without the last semicolon,
+    /// which the text in the tab can have.
+    private func holdsText(of version: ArtifactVersion, in tab: WorkspaceTab) -> Bool {
+        let ends = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+        return artifactPayload(of: tab)?.trimmingCharacters(in: ends) == version.payload.trimmingCharacters(in: ends)
+    }
+
+    private func resultIDs(in tab: WorkspaceTab) -> [EditorResult.ID] {
+        if case .editor(let document) = tab { document.results.map(\.id) } else { [] }
+    }
+
+    private func remember(_ tab: WorkspaceTab, for version: ArtifactVersion) {
+        openedVersions[version.id] = OpenedVersion(tabID: tab.id, results: resultIDs(in: tab))
+    }
+
+    private func linkedTab(of artifact: Artifact) -> WorkspaceTab? {
+        tabs.first { artifactID(forTab: $0.id) == artifact.id }
+    }
+
+    /// Shows the live object that an artifact points to. False when it is not
+    /// among `objects`: it was dropped or renamed, or the schema has not been
+    /// read yet.
+    private func selectObject(of artifact: Artifact) -> Bool {
+        guard let object = objects.first(where: { $0.id == artifact.objectRef }) else {
+            DiagnosticLog.default.event(
+                "artifact open failed",
+                detail: "kind=\(artifact.kind) objectRef=\(artifact.objectRef ?? "nil") "
+                    + "not among \(objects.count) loaded objects title=\(artifact.title)"
+            )
+            return false
+        }
+        select(object)
+        return true
+    }
+
+    /// Opens a new tab with `version`. What the assistant runs in a linked tab
+    /// becomes the next version of the artifact. A tab that is not linked has
+    /// the time of the version in its title, to tell it from the linked one.
+    private func openTab(for version: ArtifactVersion, of artifact: Artifact, isLinked: Bool) {
+        let title = isLinked ? artifact.title : "\(artifact.title) (\(ReadTime.text(version.createdAt)))"
+        let link = isLinked ? artifact.id : nil
+        let tab: WorkspaceTab
         switch artifact.kind {
         case .mongoShell:
-            let state = MongoShellTabState(title: artifact.title, text: version.payload)
-            state.artifactID = artifact.id
+            let state = MongoShellTabState(title: title, text: version.payload)
+            state.artifactID = link
             state.pendingFocus = true
-            tabs.append(.mongoShell(state))
-            activeTabID = "mongoShell:\(state.id.uuidString)"
+            tab = .mongoShell(state)
         case .qdrantQuery:
-            let state = QdrantQueryTabState(title: artifact.title, rawJSON: version.payload)
-            state.artifactID = artifact.id
+            let state = QdrantQueryTabState(title: title, rawJSON: version.payload)
+            state.artifactID = link
             state.pendingFocus = true
-            tabs.append(.qdrantQuery(state))
-            activeTabID = "qdrantQuery:\(state.id.uuidString)"
+            tab = .qdrantQuery(state)
         case .elasticsearchQuery:
-            let state = ElasticsearchQueryTabState(title: artifact.title, rawJSON: version.payload)
-            state.artifactID = artifact.id
+            let state = ElasticsearchQueryTabState(title: title, rawJSON: version.payload)
+            state.artifactID = link
             state.pendingFocus = true
-            tabs.append(.elasticsearchQuery(state))
-            activeTabID = "elasticsearchQuery:\(state.id.uuidString)"
+            tab = .elasticsearchQuery(state)
         case .editorTab:
-            let document = EditorDocument(title: artifact.title, text: version.payload)
-            document.artifactID = artifact.id
+            let document = EditorDocument(title: title, text: version.payload)
+            document.artifactID = link
             document.pendingFocus = true
-            if let resultJSON = version.resultSnapshotJSON {
-                document.loadSnapshotResults(
-                    Self.parseResultSnapshots(resultJSON, fallbackSQL: version.payload)
-                )
-            }
-            tabs.append(.editor(document))
-            activeTabID = "editor:\(document.id.uuidString)"
-            persistEditor(document)
-            // The whole point of the click. If this reports the tab was added
-            // and made active but nothing appears on screen, the failure is in
-            // the view layer's group/tab rendering, not in this lookup chain.
-            DiagnosticLog.default.event(
-                "artifact opened new editor tab",
-                detail: "tab=editor:\(document.id.uuidString) activeTabID=\(activeTabID ?? "nil") "
-                    + "tabs=\(tabs.count) groups=\(groups.count) payloadBytes=\(version.payload.utf8.count)"
-            )
+            document.loadSnapshotResults(Self.storedResults(of: version))
+            tab = .editor(document)
         case .table, .view, .trigger, .function, .other, .unknown:
-            break // handled above
+            return // has no versions
         }
+        openTab(tab)
+        if case .editor(let document) = tab { persistEditor(document) }
+        remember(tab, for: version)
+        // When this reports the tab as active and nothing appears on screen,
+        // the failure is in the view of the groups, not in the lookup.
+        DiagnosticLog.default.event(
+            "artifact opened new tab",
+            detail: "tab=\(tab.id) activeTabID=\(activeTabID ?? "nil") "
+                + "tabs=\(tabs.count) groups=\(groups.count) payloadBytes=\(version.payload.utf8.count)"
+        )
+    }
+
+    private static func storedResults(of version: ArtifactVersion) -> [(sql: String, columns: [String], rows: [[String?]])] {
+        version.resultSnapshotJSON.map { parseResultSnapshots($0, fallbackSQL: version.payload) } ?? []
     }
 
  /// Parses a `resultSnapshotJSON` ('s `run_sql` single-statement shape

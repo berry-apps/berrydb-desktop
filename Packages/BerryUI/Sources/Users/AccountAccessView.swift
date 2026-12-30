@@ -34,7 +34,7 @@ struct AccountAccessView: View {
                     exportMenu
                 }
                 if let administrator = access.administrator {
-                    AccessNote(text: UserAccessText.administrator(administrator), symbol: "crown.fill", color: .orange)
+                    AccessNote(text: UserAccessText.administrator(administrator, isAboveList: !access.objects.isEmpty), symbol: "crown.fill", color: .orange)
                 }
                 if let incomplete = UserAccessText.incomplete(access.scope) {
                     AccessNote(text: incomplete, symbol: "exclamationmark.triangle.fill", color: .orange)
@@ -57,7 +57,7 @@ struct AccountAccessView: View {
                 if let databases { LoginDatabasesSection(model: databases, onOpen: onOpenDatabases) }
                 Section(L("Access")) {
                     if objects.isEmpty {
-                        Text(access.objects.isEmpty ? L("No privileges are recorded for this account.") : L("No object matches the filter."))
+                        Text(access.objects.isEmpty ? UserAccessText.noPrivileges(access.scope) : L("No object matches the filter."))
                             .foregroundStyle(.secondary)
                     }
                     ForEach(objects) { ObjectAccessRow(access: $0) }
@@ -77,7 +77,7 @@ struct AccountAccessView: View {
         if !paths.isEmpty {
             Section(title) {
                 ForEach(paths, id: \.self) { membership in
-                    let shown = AccessEntry.shownRoles(membership.path)
+                    let shown = AccessEntry.shownRoles(membership.path, of: access.account.name)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack {
                             Button { open(membership.name) } label: { Text(verbatim: UserAccessText.path(shown)).lineLimit(2) }
@@ -87,8 +87,8 @@ struct AccountAccessView: View {
                                 Text(L("only after SET ROLE")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        if let risk = UserAccessText.risk(of: membership.name, scope: access.scope) {
-                            AccessNote(text: risk, symbol: "exclamationmark.triangle.fill", color: .orange)
+                        if let reason = AccessRisk.Reason(ofRole: membership.name, in: access.scope) {
+                            AccessNote(text: AccessReviewText.why(reason), symbol: "exclamationmark.triangle.fill", color: .orange)
                         }
                     }
                 }
@@ -140,7 +140,7 @@ struct TableAccessView: View {
                 if let coverage = UserAccessText.coverage(scope) {
                     Text(verbatim: coverage).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(L("\(access.count) users can reach this table or are kept from it.")).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: UserAccessText.reach(access)).font(.caption).foregroundStyle(.secondary)
                 Text(verbatim: UserAccessText.notIncluded(scope.product)).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 TextField(L("Filter users"), text: $filter).textFieldStyle(.roundedBorder).controlSize(.small)
@@ -195,7 +195,7 @@ struct TableAccessView: View {
             Button { open(row.account.name) } label: { Text(verbatim: row.account.name.text).fontWeight(.medium).lineLimit(1) }
                 .buttonStyle(.link)
                 .help(L("Show \(row.account.name.text)"))
-            if !row.account.canSignIn { Text(L("Cannot sign in")).font(.caption).foregroundStyle(.secondary) }
+            if let signIn = UserAccessText.signIn(row.account) { Text(verbatim: signIn).font(.caption).foregroundStyle(.secondary) }
         }
     }
 

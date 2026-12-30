@@ -161,6 +161,12 @@ extension View {
         }
     }
 
+    /// The first choice of a `ViewThatFits` where there is room of `width`.
+    /// By itself it would ask for the room of the longest name in it.
+    func fitsFrom(width: CGFloat) -> some View {
+        frame(idealWidth: width, maxWidth: .infinity, alignment: .leading)
+    }
+
     /// Fills the room there is with a message in its middle, and scrolls it
     /// where the room is too low. A `ContentUnavailableView` asks for its
     /// whole height, which makes its pane cover the one below.

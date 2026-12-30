@@ -387,6 +387,14 @@ public protocol OperationMonitoring: ServerSessionIdentifying {
 /// can read through a SQL connection, a document store or a key-value store.
 public protocol ActivityQuerying: Sendable {
     func rows(_ statement: String) async throws -> ActivityRows
+    /// Nil when `limit` passes before the answer is there. The statement is
+    /// then asked to end, and the next one waits until it has.
+    func rows(_ statement: String, within limit: Duration) async throws -> ActivityRows?
+}
+
+extension ActivityQuerying {
+    /// Waits as long as it takes, for one that cannot end a statement.
+    public func rows(_ statement: String, within limit: Duration) async throws -> ActivityRows? { try await rows(statement) }
 }
 
 public struct ActivityContext: Sendable {

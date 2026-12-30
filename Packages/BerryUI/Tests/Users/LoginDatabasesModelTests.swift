@@ -91,13 +91,16 @@ struct LoginDatabasesModelTests {
         #expect(model.plan(for: Self.design).subjects == [.account])
     }
 
-    private func users(of server: Server, _ accounts: [AccountInfo]) -> DatabaseUsersSource {
+    private func users(
+        of server: Server, _ accounts: [AccountInfo], in memberships: [RoleMembership] = [], grants: [AccessGrant] = []
+    ) -> DatabaseUsersSource {
         let scope = AccessScope(reader: AccountName("sa"), database: "shop", product: .sqlServer)
         return DatabaseUsersSource(
             place: DatabaseUsersSource.Place(sessionID: UUID(), database: "shop"),
             accounts: { AccountListing(scope: scope, accounts: accounts) },
             access: { account, _ in
-                AccessResolver(scope: scope, rules: SQLServerDialect().accessRules, accounts: accounts, memberships: []).access(of: account, grants: [])
+                AccessResolver(scope: scope, rules: SQLServerDialect().accessRules, accounts: accounts, memberships: memberships)
+                    .access(of: account, grants: grants)
             },
             tableAccess: { _, _ in [] }, logins: { _ in server.source() }
         )
@@ -344,8 +347,13 @@ struct LoginDatabasesModelTests {
             UserReconnectSheet(session: nil, model: reconnection, onClose: {})
         )
 
+        // As in `company()`, where the login is a user of the open database.
+        let user = AccountName("app_user", database: "shop"), reading = AccountName("db_datareader", database: "shop")
         let model = DatabaseUsersModel()
-        model.load(from: users(of: Self.company(), Self.accounts))
+        model.load(from: users(
+            of: Self.company(), Self.accounts, in: [RoleMembership(Self.app.name, in: user), RoleMembership(user, in: reading)],
+            grants: [AccessGrant(reading, ["SELECT"], on: AccessObject(.database, database: "shop"))]
+        ))
         await model.waitForReads()
         model.select(Self.app.name)
         await model.waitForReads()

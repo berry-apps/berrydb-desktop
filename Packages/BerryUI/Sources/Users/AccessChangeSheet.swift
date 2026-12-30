@@ -128,7 +128,7 @@ struct StatementPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L("Statements")).font(.subheadline).fontWeight(.semibold)
+            Text(L("Statements to run")).font(.subheadline).fontWeight(.semibold)
             Text(verbatim: statements.map { $0 + ";" }.joined(separator: "\n"))
                 .font(.system(.caption, design: .monospaced))
                 .textSelection(.enabled)

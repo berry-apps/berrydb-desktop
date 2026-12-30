@@ -316,8 +316,9 @@ struct ReadingStatementServerTests {
             let table = TableRef(database: config.database, name: name)
             let detail = try await ReadingScene.detail(table, fixture)
             let scene = ReadingScene(fixture: fixture, table: table, parent: table, detail: detail)
+            let key = try #require(ReadingKey(of: detail, driver: .mysql))
             let statements = try ReadingStatements(
-                TableReading(table: table, measures: [.rows]), columns: detail.columns, key: try #require(ReadingKey(of: detail, driver: .mysql)),
+                TableReading(table: table, measures: [.rows]), columns: detail.columns, key: key,
                 dialect: fixture.session.dialect, driver: .mysql
             )
             for size in [1, 2] {

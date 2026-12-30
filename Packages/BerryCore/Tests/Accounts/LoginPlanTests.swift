@@ -10,19 +10,6 @@ import Testing
 /// sent, and what is reported when a part of it fails.
 @Suite("Logins and their databases")
 struct LoginPlanTests {
-    /// Answers with prepared rows and keeps what it was asked.
-    private actor Catalog: ActivityQuerying {
-        private(set) var statements: [String] = []
-        private let answers: [(String, ActivityRows)]
-
-        init(_ answers: [(String, ActivityRows)] = []) { self.answers = answers }
-
-        func rows(_ statement: String) async throws -> ActivityRows {
-            statements.append(statement)
-            return answers.first { statement.contains($0.0) }?.1 ?? ActivityRows(columns: [], rows: [])
-        }
-    }
-
     private static let dialect = SQLServerDialect()
     private static let app = AccountName("app")
     private static let password = "hunter2-Berry"
@@ -37,7 +24,7 @@ struct LoginPlanTests {
     /// holds.
     @Test(arguments: [onServer, onAzure])
     func everyStatementOnlyReads(scope: AccessScope) async throws {
-        let catalog = Catalog(), odd = AccountName(UserAccessStatementTests.odd)
+        let catalog = ScriptedCatalog(), odd = AccountName(UserAccessStatementTests.odd)
         for login in [nil, odd] {
             _ = try await Self.dialect.databases(of: login, catalog, scope: scope)
             _ = try await Self.dialect.content(of: odd.name, for: login, catalog, scope: scope)
@@ -56,21 +43,21 @@ struct LoginPlanTests {
         func row(_ name: String, state: Int64 = 0, _ word: String = "ONLINE", opens: Int64 = 1, owned: Int64 = 0, system: Int64 = 0) -> [BerryValue] {
             [.text(name), .int(state), .text(word), .int(opens), .int(owned), .int(system)]
         }
-        let catalog = Catalog([("sys.databases", ActivityRows(columns: columns, rows: [
+        let catalog = ScriptedCatalog([("sys.databases", ActivityRows(columns: columns, rows: [
             row("hr", opens: 0), row("master", system: 1), row("old", state: 6, "OFFLINE", opens: 0), row("shop", owned: 1),
         ]))])
         #expect(try await Self.dialect.databases(of: Self.app, catalog, scope: Self.onServer) == [
             LoginDatabase("hr", obstacle: .closed), LoginDatabase("master", isSystem: true),
             LoginDatabase("old", obstacle: .notOnline("OFFLINE")), LoginDatabase("shop", isOwned: true),
         ])
-        #expect(try await Self.dialect.databases(of: nil, Catalog(), scope: Self.onAzure) == [LoginDatabase("shop")])
+        #expect(try await Self.dialect.databases(of: nil, ScriptedCatalog(), scope: Self.onAzure) == [LoginDatabase("shop")])
     }
 
     /// The user is found by the identifier it shares with the login, so it
     /// can have another name.
     @Test func theUserOfALoginComesWithItsRoles() async throws {
-        func answer(_ rows: [[BerryValue]]) -> Catalog {
-            Catalog([("database_principals", ActivityRows(columns: ["kind", "name", "role", "flag"], rows: rows))])
+        func answer(_ rows: [[BerryValue]]) -> ScriptedCatalog {
+            ScriptedCatalog([("database_principals", ActivityRows(columns: ["kind", "name", "role", "flag"], rows: rows))])
         }
         let roles: [[BerryValue]] = [
             [.text("role"), .text("db_datareader"), .null, .int(1)], [.text("role"), .text("staff"), .null, .int(0)],

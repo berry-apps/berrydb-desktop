@@ -522,6 +522,16 @@ struct TabFactsTests {
         #expect(!vm.hasAskableTab)
     }
 
+    /// No name of an account goes to the assistant.
+    @Test func aComparisonOfUsersIsNotGiven() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.openScreen("access-compare")
+        let answer = try #require(vm.read(TabRequest(), TabAccess(givesRows: true, keepsOwnText: true)))
+        #expect(answer.kind == "tool")
+        #expect(answer.facts.contains("Neither they nor what differs is given here."))
+        #expect(!vm.hasAskableTab)
+    }
+
     /// Before a table is chosen nothing tells names from a row of data.
     @Test func aFileToImport() async throws {
         #expect(text(TabFacts(nil as ImportCSVModel?, masked)).contains("No file is chosen yet."))

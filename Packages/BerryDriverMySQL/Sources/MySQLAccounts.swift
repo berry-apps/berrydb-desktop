@@ -59,13 +59,13 @@ extension MySQLDialect: AccountReading {
     }
 
     /// The privilege that shows a reader the grants of every account.
-    private static let grantTables = "SELECT ON mysql.*"
+    static let grantTables = "SELECT ON mysql.*"
 
     private static let mariaDBPublic = AccountName("PUBLIC", host: "", isEveryone: true)
 
     /// One name for one account: a role that everybody has is the same in the
     /// list, in the memberships and in the grants.
-    private static func named(_ name: String, host: String, _ scope: AccessScope) -> AccountName {
+    static func named(_ name: String, host: String, _ scope: AccessScope) -> AccountName {
         var account = AccountName(name, host: host, isEveryone: true)
         account.isEveryone = scope.everyone.contains(account)
         return account
@@ -101,6 +101,9 @@ extension MySQLDialect: AccountReading {
     /// (https://dev.mysql.com/doc/refman/8.4/en/privileges-provided.html#priv_super),
     /// so an administrator is one who holds the rights to data and to
     /// accounts as well.
+    ///
+    /// Without a limit, as the lists of roles and memberships: a part of the
+    /// accounts would look like all of them.
     public func accounts(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccountInfo] {
         let sql = """
             SELECT u.User AS name, u.Host AS host, u.plugin AS plugin,
@@ -132,7 +135,7 @@ extension MySQLDialect: AccountReading {
     /// new in 10.4 like the lock itself
     /// (https://mariadb.com/kb/en/mysqlglobal_priv-table/).
     private func locked(_ server: any ActivityQuerying, scope: AccessScope) async throws -> Set<AccountName> {
-        guard scope.product == .mariadb, try await hasGrantTable("global_priv", server) else { return [] }
+        guard scope.product == .mariadb, try await hasGrantTable("global_priv", since: (10, 4), server) else { return [] }
         let sql = """
             SELECT User AS name, Host AS host FROM mysql.global_priv
             WHERE JSON_VALUE(Priv, '$.account_locked') = 1
@@ -144,19 +147,42 @@ extension MySQLDialect: AccountReading {
     /// other sign of a role: `CREATE ROLE` makes a locked account
     /// (https://dev.mysql.com/doc/refman/8.4/en/create-role.html).
     private func grantedAccounts(_ server: any ActivityQuerying, scope: AccessScope) async throws -> Set<AccountName> {
-        guard scope.product != .mariadb, try await hasGrantTable("role_edges", server) else { return [] }
+        guard scope.product != .mariadb, try await hasGrantTable("role_edges", since: (8, 0), server) else { return [] }
         let sql = "SELECT DISTINCT FROM_USER AS name, FROM_HOST AS host FROM mysql.role_edges"
         return try await names(sql, server, scope: scope)
     }
 
+    /// None for a reader who may select from `mysql.user` and not from this
+    /// table, where `AccessScope.missingPrivilege` says that more is hidden.
+    /// Where it does not, as with a DENY on this one table, a locked account
+    /// would look open without a word.
     private func names(_ sql: String, _ server: any ActivityQuerying, scope: AccessScope) async throws -> Set<AccountName> {
-        let found = try await grantTable(sql, server, reader: scope.reader.text)
-        return Set(found.map { Self.named($0.text("name") ?? "", host: $0.text("host") ?? "", scope) })
+        do {
+            let found = try await grantTable(sql, server, reader: scope.reader.text)
+            return Set(found.map { Self.named($0.text("name") ?? "", host: $0.text("host") ?? "", scope) })
+        } catch is AccessReadRefused where scope.missingPrivilege != nil {
+            return []
+        }
     }
 
-    private func hasGrantTable(_ name: String, _ server: any ActivityQuerying) async throws -> Bool {
-        let sql = "SELECT COUNT(*) AS found FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'mysql' AND TABLE_NAME = \(stringLiteral(name))"
-        return try await rows(sql, server).first?.flag("found") == true
+    /// `information_schema` leaves a table out for a reader without a right to
+    /// it (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html),
+    /// so a table that is not listed is asked for where the version has it.
+    /// ER_NO_SUCH_TABLE is then the answer of a server that was not upgraded
+    /// after it got the data of an older one. Any other answer comes again
+    /// from the statement that needs the table.
+    /// - Parameter first: the release that brought the table.
+    func hasGrantTable(_ name: String, since first: (Int, Int), _ server: any ActivityQuerying) async throws -> Bool {
+        let sql = "SELECT VERSION() AS version, COUNT(*) AS found FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'mysql' AND TABLE_NAME = \(stringLiteral(name))"
+        let row = try await rows(sql, server).first
+        if row?.flag("found") == true { return true }
+        guard let release = Self.release(row?.text("version")), release >= first else { return false }
+        do {
+            _ = try await rows("SELECT 1 FROM mysql.\(name) LIMIT 1", server)
+            return true
+        } catch DriverError.queryFailed(_, let code, let fields) where fields?.isStop != true {
+            return code != 1146
+        }
     }
 
     /// The plugins that check a password kept in the grant tables. `ALTER
@@ -174,7 +200,9 @@ extension MySQLDialect: AccountReading {
     /// (https://dev.mysql.com/doc/refman/8.4/en/roles.html#roles-checking,
     /// https://mariadb.com/kb/en/roles_overview/). A mandatory role has no
     /// row of its own, except where it is somebody's default role.
-    public func memberships(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
+    ///
+    /// Refused to a reader who does not see them all.
+    public func reviewedMemberships(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
         if scope.product == .mariadb {
             let sql = """
                 SELECT r.User AS name, r.Host AS host, r.Role AS role, '' AS role_host,
@@ -185,7 +213,7 @@ extension MySQLDialect: AccountReading {
             return try await memberships(sql, server, scope: scope)
         }
         // MySQL 5.7 has no roles.
-        guard try await hasGrantTable("role_edges", server) else {
+        guard try await hasGrantTable("role_edges", since: (8, 0), server) else {
             _ = try await grantTable("SELECT User FROM mysql.user LIMIT 1", server, reader: scope.reader.text)
             return []
         }
@@ -204,6 +232,18 @@ extension MySQLDialect: AccountReading {
             WHERE e.TO_USER IS NULL
             """
         return try await memberships(sql, server, scope: scope)
+    }
+
+    /// None for a reader of MySQL who sees the accounts and not their roles:
+    /// `AccessScope.missingPrivilege` says that more is hidden, and what the
+    /// reader does see is worth showing.
+    public func memberships(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
+        do {
+            return try await reviewedMemberships(server, scope: scope)
+        } catch is AccessReadRefused where scope.product != .mariadb && scope.missingPrivilege != nil {
+            _ = try await grantTable("SELECT User FROM mysql.user LIMIT 1", server, reader: scope.reader.text)
+            return []
+        }
     }
 
     private func memberships(_ sql: String, _ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
@@ -230,13 +270,19 @@ extension MySQLDialect: AccountReading {
             SELECT User AS name, Host AS host, Db AS db, Routine_name AS routine, Routine_type AS kind, Proc_priv AS privileges
             FROM mysql.procs_priv WHERE (User, Host) IN (\(accounts))
             """, server, reader: scope.reader.text
-        ).compactMap { row -> AccessGrant? in
-            let holder = Self.named(row.text("name") ?? "", host: row.text("host") ?? "", scope)
-            let object = AccessObject(.routine, database: row.text("db"), name: row.text("routine"), classWord: row.text("kind"))
-            return AccessGrant(holder, row.list("privileges").map { $0.uppercased() }, on: object)
-        }
-        let all = Self.collected(found, holders: holders) + routines
+        ).map { Self.routineGrant($0, scope) }
+        let onServer = try await roleGrants(server, scope: scope).filter { holders.contains($0.holder) }
+        let all = Self.collected(found, holders: holders) + onServer + routines
         return all + (try await restrictions(server, scope: scope))
+    }
+
+    /// A row of `mysql.procs_priv`, where the right to pass the others on is
+    /// `Grant` (https://dev.mysql.com/doc/refman/8.4/en/grant-tables.html).
+    static func routineGrant(_ row: AccountRow, _ scope: AccessScope) -> AccessGrant {
+        let holder = named(row.text("name") ?? "", host: row.text("host") ?? "", scope)
+        let object = AccessObject(.routine, database: row.text("db"), name: row.text("routine"), classWord: row.text("kind"))
+        let names = row.list("privileges").map { $0.uppercased() }
+        return grant(holder, names.map { $0 == "GRANT" ? MariaDBPrivileges.grantOption : $0 }, on: object)
     }
 
     /// The server compares the names of its catalog without regard to letter
@@ -252,13 +298,19 @@ extension MySQLDialect: AccountReading {
         let place = "TABLE_SCHEMA = \(stringLiteral(database)) AND TABLE_NAME = \(stringLiteral(table.name))"
         // Only what reaches rows: `ALL PRIVILEGES` alone is some seventy
         // rows for each administrator.
+        let reaching = ["SELECT", "INSERT", "UPDATE", "DELETE", "DROP"]
         let found = try await rows(
             Self.privileges(
-                where: "PRIVILEGE_TYPE IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP')", tables: "AND \(place)",
+                where: "PRIVILEGE_TYPE IN (\(reaching.map(stringLiteral).joined(separator: ", ")))", tables: "AND \(place)",
                 of: [.server, .database, .table, .column]
             ), server
         )
-        let grants = Self.collected(found, holders: accounts) + (try await restrictions(server, scope: scope))
+        let ofRoles = try await roleGrants(server, scope: scope).compactMap { found -> AccessGrant? in
+            var grant = found
+            grant.privileges.removeAll { !reaching.contains($0) }
+            return grant.privileges.isEmpty ? nil : grant
+        }
+        let grants = Self.collected(found, holders: accounts) + ofRoles + (try await restrictions(server, scope: scope))
         return grants.compactMap { found -> AccessGrant? in
             var grant = found
             switch grant.object.level {
@@ -287,7 +339,7 @@ extension MySQLDialect: AccountReading {
 
     /// One row per privilege. Joined into one value, the many of an
     /// administrator would be cut at `group_concat_max_len`.
-    private static func privileges(where condition: String, tables: String, of levels: [AccessObject.Level]) -> String {
+    static func privileges(where condition: String, tables: String, of levels: [AccessObject.Level]) -> String {
         let parts: [(AccessObject.Level, String)] = [
             (.server, "SELECT 'server' AS level, NULL AS db, NULL AS name, NULL AS col, GRANTEE AS grantee, PRIVILEGE_TYPE AS privilege, IS_GRANTABLE AS grantable FROM information_schema.USER_PRIVILEGES WHERE \(condition)"),
             (.database, "SELECT 'database', TABLE_SCHEMA, NULL, NULL, GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE \(condition)"),
@@ -297,43 +349,60 @@ extension MySQLDialect: AccountReading {
         return parts.filter { levels.contains($0.0) }.map(\.1).joined(separator: "\nUNION ALL\n")
     }
 
+    private static func collected(_ rows: [AccountRow], holders: [AccountName]) -> [AccessGrant] {
+        let accounts = byGrantee(holders)
+        return AccessGrant.gathered(rows.compactMap { grant($0, of: accounts) })
+    }
+
     /// Finds each grantee among `holders` by its exact text: the server
     /// compares the column without regard to letter case, and `App` is
     /// another account than `app`.
-    private static func collected(_ rows: [AccountRow], holders: [AccountName]) -> [AccessGrant] {
+    static func byGrantee(_ holders: [AccountName]) -> [AccountName: AccountName] {
         var accounts: [AccountName: AccountName] = [:]
         for holder in holders {
             for text in grantees(holder) { accounts[AccountName(text)] = holder }
         }
-        return AccessGrant.gathered(rows.compactMap { row in
-            // USAGE stands for no privilege at all.
-            guard let holder = accounts[AccountName(row.text("grantee") ?? "")], let privilege = row.text("privilege"),
-                  privilege != "USAGE" else { return nil }
-            let level: AccessObject.Level = switch row.text("level") {
-            case "server": .server
-            case "database": .database
-            case "table": .table
-            default: .column
-            }
-            let object = AccessObject(level, database: row.text("db"), name: row.text("name"), column: row.text("col"))
-            return AccessGrant(holder, [privilege], on: object, isGrantable: row.flag("grantable"))
-        })
+        return accounts
+    }
+
+    /// A row of `privileges`. `accounts` is what `byGrantee` gives.
+    static func grant(_ row: AccountRow, of accounts: [AccountName: AccountName]) -> AccessGrant? {
+        // USAGE stands for no privilege at all, or for the grant option alone
+        // (`fill_schema_user_privileges` in
+        // https://github.com/mysql/mysql-server/blob/8.4/sql/auth/sql_authorization.cc).
+        let isGrantable = row.flag("grantable")
+        guard let holder = accounts[AccountName(row.text("grantee") ?? "")], let privilege = row.text("privilege"),
+              privilege != "USAGE" || isGrantable else { return nil }
+        let level: AccessObject.Level = switch row.text("level") {
+        case "server": .server
+        case "database": .database
+        case "table": .table
+        default: .column
+        }
+        let object = AccessObject(level, database: row.text("db"), name: row.text("name"), column: row.text("col"))
+        let word = privilege == "USAGE" ? MariaDBPrivileges.grantOption : privilege
+        return AccessGrant(holder, [word], on: object, isGrantable: isGrantable)
     }
 
     /// What `partial_revokes` takes from a privilege on the whole server for
     /// single databases, kept as JSON
     /// (https://dev.mysql.com/doc/refman/8.4/en/partial-revokes.html).
-    private func restrictions(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccessGrant] {
+    func restrictions(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccessGrant] {
+        try await restrictionRows(server, scope: scope).flatMap { Self.restrictions($0, scope) ?? [] }
+    }
+
+    func restrictionRows(_ server: any ActivityQuerying, scope: AccessScope, limit: String = "") async throws -> [AccountRow] {
         guard scope.product == .mysql(matchesWildcards: false) else { return [] }
         let sql = """
             SELECT User AS name, Host AS host, CAST(JSON_EXTRACT(User_attributes, '$.Restrictions') AS CHAR) AS restrictions
             FROM mysql.user WHERE JSON_EXTRACT(User_attributes, '$.Restrictions') IS NOT NULL
             """
-        return try await grantTable(sql, server, reader: scope.reader.text).flatMap { row in
-            Self.restrictions(
-                row.text("restrictions") ?? "", of: Self.named(row.text("name") ?? "", host: row.text("host") ?? "", scope)
-            )
-        }
+        return try await grantTable(sql + limit, server, reader: scope.reader.text)
+    }
+
+    /// Of a row of `restrictionRows`. Nil when it was not understood.
+    static func restrictions(_ row: AccountRow, _ scope: AccessScope) -> [AccessGrant]? {
+        restrictions(row.text("restrictions") ?? "", of: named(row.text("name") ?? "", host: row.text("host") ?? "", scope))
     }
 
     private struct Restriction: Decodable {
@@ -341,9 +410,8 @@ extension MySQLDialect: AccountReading {
         let Privileges: [String]
     }
 
-    static func restrictions(_ json: String, of holder: AccountName) -> [AccessGrant] {
-        let found = (try? JSONDecoder().decode([Restriction].self, from: Data(json.utf8))) ?? []
-        return found.map {
+    static func restrictions(_ json: String, of holder: AccountName) -> [AccessGrant]? {
+        try? JSONDecoder().decode([Restriction].self, from: Data(json.utf8)).map {
             AccessGrant(holder, $0.Privileges, on: AccessObject(.database, database: $0.Database), kind: .denied)
         }
     }
@@ -355,6 +423,9 @@ extension MySQLDialect: AccountReading {
         let object = grant.object
         let database = quoteIdentifier(object.database ?? "")
         let holder = accountText(grant.holder)
+        if grant.kind == .denied, scope.product == .mariadb {
+            return "DENY \(grant.privileges.joined(separator: ", ")) ON \(object.level == .server ? "*" : database).* TO \(holder)"
+        }
         if grant.kind == .denied {
             return "REVOKE \(grant.privileges.joined(separator: ", ")) ON \(database).* FROM \(holder)"
         }

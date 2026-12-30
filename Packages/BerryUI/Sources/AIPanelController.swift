@@ -631,6 +631,9 @@ public final class AIPanelController {
  /// opens the artifact a chip in the transcript links to
     /// `WorkspaceViewModel.openArtifact(id:)`.
     public var openArtifact: ((UUID) -> Void)?
+    /// Opens the result that belongs to an answer, by artifact and version:
+    /// `WorkspaceViewModel.openArtifact(id:version:)`.
+    var openResult: ((UUID, Int) -> OpenedResult)?
  /// opens the table/view a linkified `@{Name}` mention in a user's
     /// own bubble resolves to — `WorkspaceViewModel.selectObject(id:)`.
     public var openObject: ((String) -> Void)?

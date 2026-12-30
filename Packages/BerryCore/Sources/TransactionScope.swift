@@ -23,6 +23,30 @@ extension Session {
         await (connection as? any TransactionLosingOnStop)?.losesTransactionOnStop() ?? false
     }
 
+    /// Whether an open transaction may be lost with a change in it that is
+    /// stopped, for the question before that. `losesTransactionOnStop()`
+    /// decides what the app does by itself: it can wait for the connection, and
+    /// leaves out what a savepoint brings back, which a statement of the user
+    /// does not have.
+    ///
+    /// SQLite rolls back by itself, but only for a change
+    /// (https://www.sqlite.org/c3ref/interrupt.html). MySQL rolls back the
+    /// statement alone
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html).
+    package var mayLoseTransactionOnStop: Bool {
+        mayLoseTransactionWithRead || dialect.transactions == .sqlite
+    }
+
+    /// The same for a statement that only reads. PostgreSQL then takes only
+    /// COMMIT or ROLLBACK, and both roll back
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+    /// SQL Server and libSQL can lose the transaction with any statement,
+    /// which their connections tell.
+    package var mayLoseTransactionWithRead: Bool {
+        dialect.transactions.failedStatementBlocksTransaction
+            || (connection as? any TransactionLosingOnStop)?.mayLoseTransactionOnStop == true
+    }
+
     /// Whether running `sql` opens or ends a transaction. One T-SQL text can
     /// hold several statements without a separator, which the dialect's look
     /// at the first words does not see; one that defines a routine has a body

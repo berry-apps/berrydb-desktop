@@ -23,6 +23,7 @@ public enum AccessVerb: Int, Sendable, Hashable, Comparable, CaseIterable {
 
 /// One way in which an account holds privileges on an object.
 public struct AccessEntry: Sendable, Hashable {
+    public let account: AccountName
     public let grant: AccessGrant
     /// The principals that lead from the account to the holder, which is the
     /// last one. Empty for a privilege of the account's own, and for one that
@@ -34,13 +35,16 @@ public struct AccessEntry: Sendable, Hashable {
     /// Open to every account.
     public var isEveryone: Bool { grant.holder.isEveryone }
 
-    /// The roles of `path`: the database user of a SQL Server login is the
-    /// login itself, except `guest`, which it shares.
-    public var roles: [AccountName] { Self.shownRoles(path) }
+    public var roles: [AccountName] { Self.shownRoles(path, of: account) }
 
-    public static func shownRoles(_ path: [AccountName]) -> [AccountName] {
-        guard let first = path.firstIndex(where: { $0.database != nil }), first == 0, !path[0].isEveryone,
-              path[0].name != "guest" else { return path }
+    /// The roles of a path from `account`: the database user of a SQL Server
+    /// login is the login itself, except `guest`, which it shares. An account
+    /// that lives in a database is a user already, and its first step is a
+    /// role.
+    public static func shownRoles(_ path: [AccountName], of account: AccountName) -> [AccountName] {
+        guard account.database == nil, let first = path.first, first.database != nil, !first.isEveryone, first.name != "guest" else {
+            return path
+        }
         return Array(path.dropFirst())
     }
 }
@@ -122,6 +126,9 @@ public struct TableAccess: Sendable, Identifiable {
     /// The entries behind it, denials included.
     public let entries: [AccessEntry]
     public let missingGate: AccessGate?
+    /// It can do nothing to the table until it changes to a role with
+    /// `SET ROLE`.
+    public internal(set) var needsSetRole = false
 
     public var id: AccountName { account.name }
 
@@ -185,6 +192,25 @@ public struct AccessResolver: Sendable {
         walk(from: role) { name in (members[name] ?? []).map { ($0.member, $0.isActive) } }
     }
 
+    /// Those that can become `role` with `SET ROLE`, which each step has to
+    /// allow. None of them is it before.
+    func members(settingRole role: AccountName) -> [MembershipPath] {
+        walk(from: role) { name in (members[name] ?? []).filter { $0.allowsSetRole != false }.map { ($0.member, false) } }
+    }
+
+    func hasMembers(_ role: AccountName) -> Bool { members[role] != nil }
+
+    /// `members(of:)` with each person once: the database user of a SQL Server
+    /// login is the login itself, except `guest`, which it shares.
+    private func listedMembers(of role: AccountName) -> [MembershipPath] {
+        func isUserOfLogin(_ name: AccountName) -> Bool {
+            name.database != nil && name.name != "guest" && members[name]?.contains { $0.member.database == nil } == true
+        }
+        return members(of: role).filter { !isUserOfLogin($0.name) }.map { way in
+            MembershipPath(path: way.path.filter { !isUserOfLogin($0) }, isActive: way.isActive)
+        }
+    }
+
     private func walk(from start: AccountName, _ next: (AccountName) -> [(AccountName, Bool)]) -> [MembershipPath] {
         var found: [MembershipPath] = []
         var seen: Set<AccountName> = [start]
@@ -239,7 +265,7 @@ public struct AccessResolver: Sendable {
 
     public func access(of account: AccountInfo, grants: [AccessGrant]) -> AccountAccess {
         let ways = self.ways(of: account.name)
-        let entries = self.entries(of: grants, ways: ways)
+        let entries = self.entries(of: grants, for: account.name, ways: ways)
         var order: [AccessObject] = []
         var byObject: [AccessObject: [AccessEntry]] = [:]
         for entry in entries {
@@ -258,12 +284,12 @@ public struct AccessResolver: Sendable {
             )
         }
         let own = roles[account.name] ?? []
-        let databaseUser = own.map(\.role).first { AccessEntry.shownRoles([$0]).isEmpty }
+        let databaseUser = own.map(\.role).first { AccessEntry.shownRoles([$0], of: account.name).isEmpty }
         let ofUser = databaseUser.flatMap { roles[$0] } ?? []
         return AccountAccess(
             account: account, scope: scope, administrator: administrator, databaseUser: databaseUser, memberships: own + ofUser,
-            roles: roles(of: account.name).filter { !AccessEntry.shownRoles($0.path).isEmpty && !$0.name.isEveryone },
-            members: members(of: account.name), objects: objects.sorted { Self.isInOrder($0.object, $1.object) }
+            roles: roles(of: account.name).filter { !AccessEntry.shownRoles($0.path, of: account.name).isEmpty && !$0.name.isEveryone },
+            members: listedMembers(of: account.name), objects: objects.sorted { Self.isInOrder($0.object, $1.object) }
         )
     }
 
@@ -275,7 +301,7 @@ public struct AccessResolver: Sendable {
         return accounts.values.compactMap { account -> TableAccess? in
             guard account.kind != .role else { return nil }
             let ways = self.ways(of: account.name)
-            let entries = self.entries(of: ways.keys.flatMap { byHolder[$0] ?? [] }, ways: ways)
+            let entries = self.entries(of: ways.keys.flatMap { byHolder[$0] ?? [] }, for: account.name, ways: ways)
             let judge = Judge(rules: rules, scope: scope, entries: entries)
             let reaching = entries.filter { judge.concerns(table, $0) }
             let administrator = self.administrator(account.name, ways: ways, entries: entries)
@@ -285,12 +311,30 @@ public struct AccessResolver: Sendable {
             var found = judge.verbs(on: table)
             if isUnlimited { found = RowVerbs(table: Set(AccessVerb.allCases)) }
             if gate != nil { found = RowVerbs() }
+            let canBecomeOne = if case .possible? = administrator { true } else { false }
             return TableAccess(
                 account: account, administrator: administrator, verbs: found.table, columnVerbs: found.columns.subtracting(found.table),
                 deniedColumnVerbs: found.deniedColumns, entries: reaching.sorted { Self.isInOrder($0.grant.object, $1.grant.object) },
-                missingGate: gate
+                missingGate: gate,
+                needsSetRole: found.isEmpty && (canBecomeOne || opensAsRole(table, ways: ways, grants: byHolder))
             )
         }.sorted { $0.account.name.text.localizedStandardCompare($1.account.name.text) == .orderedAscending }
+    }
+
+    /// Whether one of the roles in `ways` that take a `SET ROLE` can do
+    /// something to `table`. Each is asked alone: on PostgreSQL the account
+    /// then has the privileges of the role in place of its own
+    /// (https://www.postgresql.org/docs/current/sql-set-role.html).
+    private func opensAsRole(
+        _ table: AccessObject, ways: [AccountName: MembershipPath], grants: [AccountName: [AccessGrant]]
+    ) -> Bool {
+        ways.contains { role, way in
+            guard !way.isActive else { return false }
+            let ofRole = self.ways(of: role)
+            let entries = self.entries(of: ofRole.keys.flatMap { grants[$0] ?? [] }, for: role, ways: ofRole)
+            let judge = Judge(rules: rules, scope: scope, entries: entries)
+            return judge.missingGate(for: table) == nil && !judge.verbs(on: table).isEmpty
+        }
     }
 
     /// What gives `account` access to the rows in `place`, a database or a
@@ -299,7 +343,7 @@ public struct AccessResolver: Sendable {
     /// and one that takes a `SET ROLE` first is not: it is still there.
     public func access(to place: AccessObject, of account: AccountInfo, grants: [AccessGrant]) -> PlaceAccess {
         let ways = self.ways(of: account.name)
-        let entries = self.entries(of: grants, ways: ways)
+        let entries = self.entries(of: grants, for: account.name, ways: ways)
         let judge = Judge(rules: rules, scope: scope, entries: entries)
         var sources: [PlaceAccess.Source] = []
         var denials: [AccessEntry] = []
@@ -327,9 +371,9 @@ public struct AccessResolver: Sendable {
         }
     }
 
-    private func entries(of grants: [AccessGrant], ways: [AccountName: MembershipPath]) -> [AccessEntry] {
+    private func entries(of grants: [AccessGrant], for account: AccountName, ways: [AccountName: MembershipPath]) -> [AccessEntry] {
         grants.compactMap { grant in
-            ways[grant.holder].map { AccessEntry(grant: grant, path: $0.path, isActive: $0.isActive) }
+            ways[grant.holder].map { AccessEntry(account: account, grant: grant, path: $0.path, isActive: $0.isActive) }
         }
     }
 
@@ -389,6 +433,8 @@ struct RowVerbs {
     /// To some of its columns.
     var columns: Set<AccessVerb> = []
     var deniedColumns: Set<AccessVerb> = []
+
+    var isEmpty: Bool { table.isEmpty && columns.isEmpty }
 }
 
 /// Weighs the active entries of one account against each other. They are
@@ -518,7 +564,7 @@ private struct Judge {
             words.formUnion(reaching)
             var part = entry.grant
             part.privileges = reaching
-            fromAbove.append(AccessEntry(grant: part, path: entry.path, isActive: true))
+            fromAbove.append(AccessEntry(account: entry.account, grant: part, path: entry.path, isActive: true))
         }
         return (words.sorted(), fromAbove)
     }

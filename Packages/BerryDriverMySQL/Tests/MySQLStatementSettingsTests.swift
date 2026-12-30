@@ -30,6 +30,13 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLVersion.release(version) == release)
     }
 
+    @Test(arguments: [
+        ("8.4.11-log", "8.4.11"), ("8.0.mysql_aurora.3.05.2", "8.0"), ("5.5.5-10.11.6-MariaDB-log", "10.11.6"), ("8.0.11-TiDB-v7.5.1", nil), (nil, nil),
+    ] as [(String?, String?)])
+    func aNumberIsThatOfTheServerItself(version: String?, number: String?) {
+        #expect(MySQLVersion.number(version) == number)
+    }
+
     @Test func aRequestForAPlanIsKnownByItsFirstWord() {
         for sql in [
             "EXPLAIN SELECT ?", " explain analyze select ?", "-- plan\nEXPLAIN SELECT ?", "/* a */ # b\n DESC SELECT ?",

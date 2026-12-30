@@ -33,9 +33,13 @@ extension SQLServerDialect: AccountReading {
                                    HAS_PERMS_BY_NAME(QUOTENAME(\(name)), 'DATABASE', 'VIEW SECURITY DEFINITION')) THEN 1 ELSE 0 END AS sees_db
             """
         let row = try await rows(sql, server).first
-        // 5 is Azure SQL Database, 6 a dedicated SQL pool of Azure Synapse
+        // 5 is Azure SQL Database, 6 a dedicated SQL pool of Azure Synapse and
+        // 12 a SQL database in Fabric
         // (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
-        let isAzure = ["5", "6"].contains(row?.text("edition") ?? "")
+        // 11, a serverless pool or Fabric, is not one of them: such a pool has
+        // logins and `sysadmin`
+        // (https://learn.microsoft.com/en-us/azure/synapse-analytics/sql/sql-authentication).
+        let isAzure = ["5", "6", "12"].contains(row?.text("edition") ?? "")
         let covered = isAzure ? row?.text("own_db") : row?.text("db")
         var missing: String?
         if !isAzure, row?.flag("sees_server") != true {
@@ -72,6 +76,14 @@ extension SQLServerDialect: AccountReading {
     /// keys sign code and are left out
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-principals-transact-sql).
     static let accountTypes = "'S', 'U', 'G', 'E', 'X'"
+
+    /// Keeps certificates and keys out of all that the review reads. A login
+    /// made from one is "used only for code signing" and cannot connect
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-login-transact-sql),
+    /// so what it holds lets nobody in. That goes for those of a person as for
+    /// those of the server, one of which has CONTROL SERVER from the
+    /// installation on (observed on SQL Server 2022).
+    static func isNoSigner(_ principal: String = "g") -> String { "\(principal).type NOT IN ('C', 'K')" }
 
     public func accounts(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccountInfo] {
         let logins = scope.product == .sqlServer ? try await self.logins(server) : []
@@ -121,8 +133,18 @@ extension SQLServerDialect: AccountReading {
     /// and through a login with type 1; the login of the second kind is
     /// looked up by its security identifier
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-database-principals-transact-sql).
-    /// A Windows user without a login can still come in through its group.
-    /// A reader who may not see every login cannot tell that one is gone.
+    /// A Windows user, with type 3, without a login can still come in through
+    /// its group. A user made `WITHOUT LOGIN` has type 0 and "can't log in"
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-user-transact-sql).
+    ///
+    /// A login sees itself, those of the system and those it has a permission
+    /// on
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-principals-transact-sql#permissions),
+    /// and the logins of Azure SQL Database are in `master`
+    /// (https://learn.microsoft.com/en-us/sql/sql-server/failover-clusters/troubleshoot-orphaned-users-sql-server).
+    /// So a reader who may not see every login cannot tell that one is gone.
+    /// Type 4 is Microsoft Entra ID, with a login or without: it does not say
+    /// that there is one.
     private func databasePrincipals(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccountInfo] {
         let hasLogin = scope.product == .sqlServer
             ? "NOT EXISTS (SELECT 1 FROM sys.server_principals s WHERE s.sid = d.sid)" : "1 = 1"
@@ -138,15 +160,17 @@ extension SQLServerDialect: AccountReading {
             guard let name = row.text("name") else { return nil }
             let type = row.text("type") ?? ""
             let authentication = row.text("authentication")
+            let hasHiddenLogin = !seesLogins && ["1", "3"].contains(authentication)
             var kind = Self.kind(ofType: type)
             if type == "S", authentication != "2" { kind = .databaseUser(orphaned: authentication == "1" && seesLogins) }
             let canSignIn = switch kind {
-            case .role, .databaseUser: false
+            case .role: false
+            case .databaseUser: hasHiddenLogin
             default: true
             }
             return AccountInfo(
                 AccountName(name, database: scope.database), kind: kind, canSignIn: canSignIn, isSystem: row.flag("fixed"),
-                isPermanent: row.flag("fixed")
+                isPermanent: row.flag("fixed"), hasHiddenLogin: hasHiddenLogin
             )
         }
     }
@@ -159,13 +183,18 @@ extension SQLServerDialect: AccountReading {
     /// Read apart, since a database can have another collation than the
     /// server and a UNION of their names fails.
     public func memberships(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [RoleMembership] {
+        try await memberships(server, scope: scope, withSigners: true)
+    }
+
+    func memberships(_ server: any ActivityQuerying, scope: AccessScope, withSigners: Bool) async throws -> [RoleMembership] {
+        let isListed = withSigners ? "" : " AND \(Self.isNoSigner("m"))"
         let database = scope.database
         let sys = catalog(scope)
         var found: [RoleMembership] = []
         if scope.product == .sqlServer {
             let serverRoles = """
                 SELECT m.name AS member, r.name AS role
-                FROM sys.server_role_members x JOIN sys.server_principals m ON m.principal_id = x.member_principal_id
+                FROM sys.server_role_members x JOIN sys.server_principals m ON m.principal_id = x.member_principal_id\(isListed)
                 JOIN sys.server_principals r ON r.principal_id = x.role_principal_id
                 """
             found += try await pairs(serverRoles, server).map { RoleMembership(AccountName($0), in: AccountName($1)) }
@@ -190,7 +219,7 @@ extension SQLServerDialect: AccountReading {
         }
         let roles = """
             SELECT m.name AS member, r.name AS role
-            FROM \(sys).database_role_members x JOIN \(sys).database_principals m ON m.principal_id = x.member_principal_id
+            FROM \(sys).database_role_members x JOIN \(sys).database_principals m ON m.principal_id = x.member_principal_id\(isListed)
             JOIN \(sys).database_principals r ON r.principal_id = x.role_principal_id
             """
         found += try await pairs(roles, server).map {
@@ -245,56 +274,72 @@ extension SQLServerDialect: AccountReading {
     /// classes 100 and 101
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-permissions-transact-sql).
     /// IMPERSONATE on a login gives all that the login has.
+    static func serverPermissions(where isHolder: String) -> String {
+        """
+        SELECT g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state, t.name AS target,
+               CASE WHEN t.type = 'R' THEN 'SERVER ROLE' ELSE 'LOGIN' END AS word
+        FROM sys.server_permissions p JOIN sys.server_principals g ON g.principal_id = p.grantee_principal_id
+        LEFT JOIN sys.server_principals t ON p.class = 101 AND t.principal_id = p.major_id
+        WHERE (p.class = 100 OR t.principal_id IS NOT NULL) AND p.state <> 'R' AND \(isHolder)
+        """
+    }
+
+    static func serverGrant(_ row: AccountRow) -> AccessGrant? {
+        let target = row.text("target").map { AccessObject(.principal, name: $0, classWord: row.text("word")) }
+        return grant(row, on: target ?? .server)
+    }
+
     private func serverGrants(_ server: any ActivityQuerying, where isHolder: String) async throws -> [AccessGrant] {
-        let sql = """
-            SELECT g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state, t.name AS target,
-                   CASE WHEN t.type = 'R' THEN 'SERVER ROLE' ELSE 'LOGIN' END AS word
-            FROM sys.server_permissions p JOIN sys.server_principals g ON g.principal_id = p.grantee_principal_id
-            LEFT JOIN sys.server_principals t ON p.class = 101 AND t.principal_id = p.major_id
-            WHERE (p.class = 100 OR t.principal_id IS NOT NULL) AND p.state <> 'R' AND \(isHolder)
-            """
-        return try await rows(sql, server).compactMap { row in
-            guard let name = row.text("holder"), let privilege = row.text("privilege") else { return nil }
-            let target = row.text("target").map { AccessObject(.principal, name: $0, classWord: row.text("word")) }
-            return AccessGrant(
-                name == "public" ? Self.everyone() : AccountName(name), [privilege], on: target ?? .server,
-                kind: row.text("state") == "D" ? .denied : .granted, isGrantable: row.text("state") == "W"
-            )
-        }
+        try await rows(Self.serverPermissions(where: isHolder), server).compactMap(Self.serverGrant)
+    }
+
+    /// `database` is the one the holder is in, nil for a login.
+    static func grant(_ row: AccountRow, in database: String? = nil, on object: AccessObject) -> AccessGrant? {
+        guard let name = row.text("holder") else { return nil }
+        let state = row.text("state")
+        return AccessGrant(
+            name == "public" ? everyone(in: database) : AccountName(name, database: database),
+            row.text("privilege").map { [$0] } ?? [], on: object,
+            kind: state == "D" ? .denied : state == "O" ? .owned : .granted, isGrantable: state == "W",
+            grantor: row.text("grantor").map { AccountName($0, database: database) }
+        )
     }
 
     /// Permissions on users and roles of the database, class 4.
-    private func principalGrants(_ server: any ActivityQuerying, scope: AccessScope, where isHolder: String) async throws -> [AccessGrant] {
+    func principalPermissions(_ scope: AccessScope, where isHolder: String) -> String {
         let sys = catalog(scope)
-        let sql = """
+        return """
             SELECT g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state, t.name AS target,
                    CASE t.type WHEN 'R' THEN 'ROLE' WHEN 'A' THEN 'APPLICATION ROLE' ELSE 'USER' END AS word
             FROM \(sys).database_permissions p JOIN \(sys).database_principals g ON g.principal_id = p.grantee_principal_id
             JOIN \(sys).database_principals t ON t.principal_id = p.major_id
             WHERE p.class = 4 AND p.state <> 'R' AND \(isHolder)
             """
-        return try await rows(sql, server).compactMap { row in
-            guard let name = row.text("holder"), let privilege = row.text("privilege") else { return nil }
-            let target = AccessObject(.principal, database: scope.database, name: row.text("target"), classWord: row.text("word"))
-            return AccessGrant(
-                name == "public" ? Self.everyone(in: scope.database) : AccountName(name, database: scope.database), [privilege], on: target,
-                kind: row.text("state") == "D" ? .denied : .granted, isGrantable: row.text("state") == "W"
-            )
-        }
     }
+
+    static func principalGrant(_ row: AccountRow, _ scope: AccessScope) -> AccessGrant? {
+        let target = AccessObject(.principal, database: scope.database, name: row.text("target"), classWord: row.text("word"))
+        return grant(row, in: scope.database, on: target)
+    }
+
+    private func principalGrants(_ server: any ActivityQuerying, scope: AccessScope, where isHolder: String) async throws -> [AccessGrant] {
+        try await rows(principalPermissions(scope, where: isHolder), server).compactMap { Self.principalGrant($0, scope) }
+    }
+
+    /// The objects that EXECUTE is for. A function that gives a table is read
+    /// with SELECT.
+    private static let routineTypes = "'P', 'PC', 'X', 'FN', 'FS', 'AF'"
 
     /// Permissions on the database, its schemas and its objects, and who owns
     /// a schema or an object. An object without an owner of its own belongs
     /// to the owner of its schema. The same permission from two grantors is
     /// two rows; the principal 1 is `dbo`. Schemas with an id from 16384 on are those
     /// of the fixed roles.
-    private func databaseGrants(
-        _ server: any ActivityQuerying, scope: AccessScope, where isHolder: String, schema: String, object: String
-    ) async throws -> [AccessGrant] {
+    func databasePermissions(_ scope: AccessScope, where isHolder: String, schema: String = "", object: String = "") -> String {
         let sys = catalog(scope)
-        let permissions = """
+        return """
             SELECT CASE WHEN p.class = 0 THEN 'database' WHEN p.class = 3 THEN 'schema' WHEN p.minor_id > 0 THEN 'column'
-                        WHEN o.type IN ('P', 'PC', 'X', 'FN', 'FS', 'AF') THEN 'routine' ELSE 'table' END AS level,
+                        WHEN o.type IN (\(Self.routineTypes)) THEN 'routine' ELSE 'table' END AS level,
                    s.name AS [schema], o.name AS name, c.name AS col, g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state,
                    CASE WHEN r.principal_id <> 1 THEN r.name END AS grantor
             FROM \(sys).database_permissions p JOIN \(sys).database_principals g ON g.principal_id = p.grantee_principal_id
@@ -305,44 +350,57 @@ extension SQLServerDialect: AccountReading {
             WHERE p.state <> 'R' AND \(isHolder)
               AND (p.class = 0 OR (p.class = 3 \(schema)) OR (p.class = 1 AND o.object_id IS NOT NULL \(object)))
             """
-        let owners = """
+    }
+
+    /// - Parameter everyKind: routines, sequences and the like too, and not
+    ///   only tables and views. Constraints and triggers have no owner of
+    ///   their own
+    ///   (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-objects-transact-sql).
+    func databaseOwners(
+        _ scope: AccessScope, where isHolder: String, schema: String = "", object: String = "", everyKind: Bool = false
+    ) -> String {
+        let sys = catalog(scope)
+        let level = everyKind ? "CASE WHEN o.type IN (\(Self.routineTypes)) THEN 'routine' ELSE 'table' END" : "'table'"
+        let isListed = everyKind ? "1 = 1" : "o.type IN ('U', 'V')"
+        return """
             SELECT 'schema' AS level, s.name AS [schema], NULL AS name, NULL AS col, g.name AS holder, NULL AS privilege, 'O' AS state
             FROM \(sys).schemas s JOIN \(sys).database_principals g ON g.principal_id = s.principal_id
             WHERE s.schema_id < 16384 AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA', 'guest') AND \(isHolder) \(schema)
             UNION ALL
-            SELECT 'table', s.name, o.name, NULL, g.name, NULL, 'O'
+            SELECT \(level), s.name, o.name, NULL, g.name, NULL, 'O'
             FROM \(sys).objects o JOIN \(sys).schemas s ON s.schema_id = o.schema_id
             JOIN \(sys).database_principals g ON g.principal_id = o.principal_id
-            WHERE o.type IN ('U', 'V') AND \(isHolder) \(object)
+            WHERE \(isListed) AND \(isHolder) \(object)
             """
-        let found = try await rows(permissions, server) + rows(owners, server)
-        return found.compactMap { row in
-            guard let name = row.text("holder") else { return nil }
-            let level: AccessObject.Level = switch row.text("level") {
-            case "database": .database
-            case "schema": .schema
-            case "column": .column
-            case "routine": .routine
-            default: .table
-            }
-            let object = AccessObject(
-                level, database: scope.database, schema: row.text("schema"), name: row.text("name"), column: row.text("col")
-            )
-            let state = row.text("state")
-            return AccessGrant(
-                name == "public" ? Self.everyone(in: scope.database) : AccountName(name, database: scope.database),
-                row.text("privilege").map { [$0] } ?? [], on: object,
-                kind: state == "D" ? .denied : state == "O" ? .owned : .granted, isGrantable: state == "W",
-                grantor: row.text("grantor").map { AccountName($0, database: scope.database) }
-            )
+    }
+
+    static func databaseGrant(_ row: AccountRow, _ scope: AccessScope) -> AccessGrant? {
+        let level: AccessObject.Level = switch row.text("level") {
+        case "database": .database
+        case "schema": .schema
+        case "column": .column
+        case "routine": .routine
+        default: .table
         }
+        let object = AccessObject(
+            level, database: scope.database, schema: row.text("schema"), name: row.text("name"), column: row.text("col")
+        )
+        return grant(row, in: scope.database, on: object)
+    }
+
+    private func databaseGrants(
+        _ server: any ActivityQuerying, scope: AccessScope, where isHolder: String, schema: String, object: String
+    ) async throws -> [AccessGrant] {
+        let permissions = databasePermissions(scope, where: isHolder, schema: schema, object: object)
+        let owners = databaseOwners(scope, where: isHolder, schema: schema, object: object)
+        return try await (rows(permissions, server) + rows(owners, server)).compactMap { Self.databaseGrant($0, scope) }
     }
 
     /// The rights of the fixed roles, which `sys.database_permissions` and
     /// `sys.server_permissions` do not list
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/database-level-roles,
     /// https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles).
-    private static let fixedDatabaseRoles: [String: (AccessGrant.Kind, [String])] = [
+    static let fixedDatabaseRoles: [String: (AccessGrant.Kind, [String])] = [
         "db_owner": (.granted, ["CONTROL"]),
         "db_datareader": (.granted, ["SELECT"]),
         "db_datawriter": (.granted, ["INSERT", "UPDATE", "DELETE"]),
@@ -354,7 +412,9 @@ extension SQLServerDialect: AccountReading {
         "db_backupoperator": (.granted, ["BACKUP DATABASE", "BACKUP LOG", "CHECKPOINT"]),
     ]
 
-    private static let fixedServerRoles: [String: [String]] = [
+    /// Those with `##` in the name are there from SQL Server 2022 on. What
+    /// their members get in each database is not among these.
+    static let fixedServerRoles: [String: [String]] = [
         "sysadmin": ["CONTROL SERVER"],
         "securityadmin": ["ALTER ANY LOGIN"],
         "serveradmin": ["ALTER SETTINGS", "ALTER SERVER STATE", "SHUTDOWN"],
@@ -363,9 +423,23 @@ extension SQLServerDialect: AccountReading {
         "diskadmin": ["ALTER RESOURCES"],
         "dbcreator": ["CREATE ANY DATABASE", "ALTER ANY DATABASE"],
         "bulkadmin": ["ADMINISTER BULK OPERATIONS"],
+        "##MS_DatabaseConnector##": ["CONNECT ANY DATABASE"],
+        "##MS_LoginManager##": ["CREATE LOGIN", "ALTER ANY LOGIN"],
+        "##MS_DatabaseManager##": ["CREATE ANY DATABASE", "ALTER ANY DATABASE"],
+        "##MS_ServerStateManager##": [
+            "ALTER SERVER STATE", "VIEW SERVER STATE", "VIEW SERVER PERFORMANCE STATE", "VIEW SERVER SECURITY STATE",
+        ],
+        "##MS_ServerStateReader##": ["VIEW SERVER STATE", "VIEW SERVER PERFORMANCE STATE", "VIEW SERVER SECURITY STATE"],
+        "##MS_ServerPerformanceStateReader##": ["VIEW SERVER PERFORMANCE STATE"],
+        "##MS_ServerSecurityStateReader##": ["VIEW SERVER SECURITY STATE"],
+        "##MS_DefinitionReader##": [
+            "VIEW ANY DATABASE", "VIEW ANY DEFINITION", "VIEW ANY PERFORMANCE DEFINITION", "VIEW ANY SECURITY DEFINITION",
+        ],
+        "##MS_PerformanceDefinitionReader##": ["VIEW ANY PERFORMANCE DEFINITION"],
+        "##MS_SecurityDefinitionReader##": ["VIEW ANY SECURITY DEFINITION", "VIEW ANY CRYPTOGRAPHICALLY SECURED DEFINITION"],
     ]
 
-    private static func fixedRoles(_ holders: [AccountName], scope: AccessScope) -> [AccessGrant] {
+    static func fixedRoles(_ holders: [AccountName], scope: AccessScope) -> [AccessGrant] {
         holders.compactMap { holder in
             guard holder.database != nil else {
                 return fixedServerRoles[holder.name].map { AccessGrant(holder, $0, on: .server) }

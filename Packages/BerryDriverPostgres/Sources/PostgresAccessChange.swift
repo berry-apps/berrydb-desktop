@@ -81,24 +81,30 @@ extension PostgresDialect: AccessChanging {
         }
     }
 
-    /// https://www.postgresql.org/docs/current/catalog-pg-default-acl.html
     private func laterGrants(_ server: any ActivityQuerying) async throws -> [LaterGrant] {
-        let sql = """
-            SELECT m.rolname::text AS maker, n.nspname::text AS schema, d.defaclobjtype = 'S' AS is_sequence, h.rolname::text AS holder,
-                   pg_has_role(d.defaclrole, 'USAGE') AS changeable,
-                   string_agg(DISTINCT x.privilege_type, ',' ORDER BY x.privilege_type) AS privileges
-            FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) x JOIN pg_roles m ON m.oid = d.defaclrole
-            LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace LEFT JOIN pg_roles h ON h.oid = x.grantee
-            WHERE d.defaclobjtype IN ('r', 'S') AND x.grantee <> d.defaclrole
-            GROUP BY m.rolname, n.nspname, d.defaclobjtype, h.rolname, d.defaclrole
-            """
-        return try await rows(sql, server).compactMap { row in
-            guard let maker = row.text("maker") else { return nil }
-            return LaterGrant(
-                maker: AccountName(maker), schema: row.text("schema"), holder: row.text("holder").map { AccountName($0) } ?? Self.everyone,
-                privileges: row.list("privileges"), isForSequences: row.flag("is_sequence"), isChangeable: row.flag("changeable")
-            )
-        }
+        try await rows(Self.laterGrants(), server).compactMap(Self.laterGrant)
+    }
+
+    /// https://www.postgresql.org/docs/current/catalog-pg-default-acl.html
+    /// - Parameter condition: one more, with its AND.
+    static func laterGrants(_ condition: String = "") -> String {
+        """
+        SELECT m.rolname::text AS maker, n.nspname::text AS schema, d.defaclobjtype = 'S' AS is_sequence, h.rolname::text AS holder,
+               pg_has_role(d.defaclrole, 'USAGE') AS changeable,
+               string_agg(DISTINCT x.privilege_type, ',' ORDER BY x.privilege_type) AS privileges
+        FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) x JOIN pg_roles m ON m.oid = d.defaclrole
+        LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace LEFT JOIN pg_roles h ON h.oid = x.grantee
+        WHERE d.defaclobjtype IN ('r', 'S') AND x.grantee <> d.defaclrole\(condition)
+        GROUP BY m.rolname, n.nspname, d.defaclobjtype, h.rolname, d.defaclrole
+        """
+    }
+
+    static func laterGrant(_ row: AccountRow) -> LaterGrant? {
+        guard let maker = row.text("maker") else { return nil }
+        return LaterGrant(
+            maker: AccountName(maker), schema: row.text("schema"), holder: row.text("holder").map { AccountName($0) } ?? everyone,
+            privileges: row.list("privileges"), isForSequences: row.flag("is_sequence"), isChangeable: row.flag("changeable")
+        )
     }
 
     // MARK: Statements

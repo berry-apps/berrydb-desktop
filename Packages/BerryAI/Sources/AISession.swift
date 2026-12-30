@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import BerryStore
 import Foundation
 import Network
@@ -70,16 +71,23 @@ public struct AIToolAction: Sendable, Equatable {
     /// Full results are reached by opening the artifact instead, where the data
     /// already lives.
     public var payload: String?
+    /// Whether `payload` is only the start of a longer text.
+    public var isPayloadCut: Bool
+    /// What is kept of this call with the answer: more than one entry when it
+    /// ran several statements, none while it runs.
+    public var calls: [AnswerReads.Call]
 
     public init(
         name: String, status: Status, inputs: [String] = [], outputs: [String] = [],
-        payload: String? = nil
+        payload: String? = nil, isPayloadCut: Bool = false, calls: [AnswerReads.Call] = []
     ) {
         self.name = name
         self.status = status
         self.inputs = inputs
         self.outputs = outputs
         self.payload = payload
+        self.isPayloadCut = isPayloadCut
+        self.calls = calls
     }
 
     /// Whether a click has something to show. Same no-dead-affordance rule as
@@ -195,7 +203,7 @@ public struct AITurn: Identifiable, Sendable, Equatable {
         id: UUID = UUID(), role: Role, text: String, plan: String = "",
         workSteps: [AIWorkStep] = [], hadToolCall: Bool = false, workDuration: TimeInterval? = nil,
         workStartedAt: Date? = nil, artifactRefs: [ArtifactRef] = [], messageID: UUID? = nil,
-        isStopped: Bool = false, isOnDevice: Bool = false
+        isStopped: Bool = false, isOnDevice: Bool = false, reads: AnswerReads? = nil
     ) {
         self.id = id
         self.role = role
@@ -206,6 +214,7 @@ public struct AITurn: Identifiable, Sendable, Equatable {
             steps: workSteps, startedAt: workStartedAt, duration: workDuration,
             hadToolCall: hadToolCall
         )
+        self.work.reads = reads
         self.artifactRefs = artifactRefs
         self.isStopped = isStopped
         self.isOnDevice = isOnDevice
@@ -1074,7 +1083,7 @@ public final class AISession {
         capabilityErrorLocalizationKey = nil
         controlDeliveryErrorLocalizationKey = nil
         rejectedCapabilities = []
-        transcript.append(AITurn(role: .assistant, text: ""))
+        transcript.append(AITurn(role: .assistant, text: "", reads: AnswerReads()))
         let assistant = transcript.count - 1
         startStreaming(RunningTurn(assistantTurnID: transcript[assistant].id, record: record))
         onTurnAdmitted?()
@@ -1777,7 +1786,7 @@ public final class AISession {
             messages.append(AIMessageRecord(
                 threadID: id, seq: 0, role: "assistant", content: answer.text,
                 toolCalls: assistantMetadata, createdAt: now,
-                artifactsJSON: Self.encodeArtifactRefs(answer.artifactRefs)
+                artifactsJSON: Self.encodeArtifactRefs(answer.artifactRefs), readsJSON: answer.work.reads?.encoded()
             ))
         }
         guard !messages.isEmpty else { return nil }
@@ -2214,6 +2223,7 @@ public final class AISession {
                         name: call.name,
                         inputs: Self.actionInputs(from: call.args, excluding: actionPayload?.key),
                         payload: actionPayload?.value,
+                        isPayloadCut: actionPayload?.isCut == true,
                         now: Date()
                     )
                     rootActionLocation = location
@@ -2244,7 +2254,10 @@ public final class AISession {
                 } else {
                     subRoundCursors[tid, default: RoundCursor()].markToolCallBoundary()
                 }
-                if !isRoot { noteSubTool(tid, call.name, parentTurnID: assistantTurnID) }
+                if !isRoot {
+                    noteSubTool(tid, call.name, parentTurnID: assistantTurnID)
+                    transcript[assistantIndex].work.reads?.hasUnlistedCalls = true
+                }
                 guard let dispatchNonce = call.dispatchNonce,
                       let capabilitySetDigest = call.capabilitySetDigest else {
                     throw SessionInteractionError.invalidPayload
@@ -2254,6 +2267,7 @@ public final class AISession {
                     "tool begin",
                     detail: "name=\(call.name) round=\(transcript[assistantIndex].toolCallCount)"
                 )
+                if isRoot { noteCallStarted(call, in: assistantIndex) }
                 let outcome = await executor.execute(call)
                 // The gateway no longer waits for the result.
                 try turn.checkRunning()
@@ -2262,10 +2276,12 @@ public final class AISession {
                 )
                 runningTool = nil
                 if isRoot, let location = rootActionLocation {
+                    let calls = transcript[assistantIndex].work.callEnded(outcome)
                     transcript[assistantIndex].work.toolCallFinished(
                         stepIndex: location.stepIndex, actionIndex: location.actionIndex,
                         status: Self.actionStatus(for: outcome.status),
-                        outputs: Self.actionOutputs(from: outcome.resultJSON)
+                        outputs: Self.actionOutputs(from: outcome.resultJSON, countedIn: calls),
+                        calls: calls
                     )
                 }
                 if isRoot, let location = rootActionLocation,
@@ -2644,14 +2660,17 @@ public final class AISession {
 
     /// A shallow summary of the result JSON — top-level keys with a count for
     /// arrays and a truncated value for scalars. Deliberately not a deep render:
-    /// the point is "what came back", not the data itself.
-    private static func actionOutputs(from resultJSON: String?) -> [String] {
+    /// the point is "what came back", not the data itself. The row says how
+    /// many rows there were where `calls` has their number.
+    private static func actionOutputs(from resultJSON: String?, countedIn calls: [AnswerReads.Call]) -> [String] {
         guard let resultJSON,
               let data = resultJSON.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [] }
+        let isCounted = calls.contains { $0.rows != nil || $0.rowsAffected != nil }
+        let said: Set<String> = isCounted ? ["rows", "rows_affected", "sample", "truncated"] : []
         return object.keys
-            .filter { !plumbingResultKeys.contains($0) }
+            .filter { !plumbingResultKeys.contains($0) && !said.contains($0) }
             .sorted()
             .prefix(maxActionDetailLines)
             .map { key in
@@ -2679,7 +2698,14 @@ public final class AISession {
     /// otherwise the same argument renders twice under one action.
     private static func actionPayload(
         name: String, args: [String: String]
-    ) -> (key: String, value: String)? {
+    ) -> (key: String, value: String, isCut: Bool)? {
+        mainArgument(name: name, args: args).map { argument in
+            let value = String(argument.value.prefix(maxPayloadLength))
+            return (argument.key, value, value != argument.value)
+        }
+    }
+
+    private static func mainArgument(name: String, args: [String: String]) -> (key: String, value: String)? {
         let key: String?
         switch name {
         // What was run.
@@ -2693,7 +2719,17 @@ public final class AISession {
         default: key = nil
         }
         guard let key, let value = args[key], !value.isEmpty else { return nil }
-        return (key, String(value.prefix(maxPayloadLength)))
+        return (key, value)
+    }
+
+    /// The whole text goes along: masking has to come before a cut.
+    private func noteCallStarted(_ call: AIToolCall, in index: Int) {
+        transcript[index].work.callStarted(
+            call.name, text: Self.mainArgument(name: call.name, args: call.args)?.value,
+            // A session has the name of the driver as its dialect. MongoDB is
+            // a driver too, and has no SQL.
+            driver: dialect == DriverID.mongodb.rawValue ? nil : DriverID(rawValue: dialect), now: Date()
+        )
     }
 
     private static func truncate(_ value: String) -> String {
@@ -2826,6 +2862,14 @@ public final class AISession {
             try turn.checkRunning()
             try capabilityHost?.beginLocalTurn(with: tools)
             let loop = LocalAgentLoop(provider: provider, executor: executor)
+            loop.onToolRun = { [self] call, ended in
+                guard !turn.isStopped else { return }
+                if let ended {
+                    transcript[assistant].work.callEnded(ended.outcome, isCut: ended.isCut)
+                } else {
+                    noteCallStarted(call, in: assistant)
+                }
+            }
             let failure = await loop.run(trimmed, tools: tools, history: history, dialect: dialect) { piece in
                 // Mutate through `transcript`'s own storage, not a `var
                 // updated = self.transcript` copy first — a second live
@@ -3017,7 +3061,8 @@ public final class AISession {
                     role: .assistant, text: text,
                     artifactRefs: Self.decodeArtifactRefs(record.artifactsJSON),
                     messageID: record.id,
-                    isStopped: record.toolCalls == AIMessageRecord.stoppedMarker
+                    isStopped: record.toolCalls == AIMessageRecord.stoppedMarker,
+                    reads: AnswerReads(encoded: record.readsJSON)
                 )
             default: return nil
             }
@@ -3117,6 +3162,7 @@ public final class AISession {
                 action: confirmed ? .accepted : .declined,
                 protocolText: "",
                 displayText: nil,
+                isReport: true,
                 report: reportBlock
             )
             guard isAnswered else { return }
@@ -3307,6 +3353,7 @@ public final class AISession {
             ? nil : AITurnContext(summary: "", recentMessages: [])
         transcript.append(AITurn(role: .user, text: draft.text))
         let (assistant, assistantTurnID) = beginTurn(stoppedAs: nil)
+        transcript[assistant].work.reads?.isNoAnswer = true
         await runTurn(
             draft.text, assistant: assistant, assistantTurnID: assistantTurnID,
             persist: false, contextOverride: context
@@ -3600,6 +3647,9 @@ public final class AISession {
         _ interaction: ActiveInteraction,
         assistantIndex: Int
     ) {
+        if transcript.indices.contains(assistantIndex) {
+            transcript[assistantIndex].work.reads?.isNoAnswer = true
+        }
         if case let .clarification(clarification) = interaction.payload,
            transcript.indices.contains(assistantIndex) {
             let question = clarification.question
@@ -3688,6 +3738,7 @@ public final class AISession {
         action: AIInteractionResume.Action,
         protocolText: String,
         displayText: String?,
+        isReport: Bool = false,
         report: AIReportConfirmation? = nil
     ) async throws -> Bool {
         // The question shows while the turn that asked it is being saved.
@@ -3706,10 +3757,11 @@ public final class AISession {
                 ? nil : $0
         }
         let transcriptCount = transcript.count
+        let reads = AnswerReads(after: transcript.last(where: { $0.role == .assistant })?.work.reads, isReport: isReport)
         if let userText, !userText.isEmpty {
             transcript.append(AITurn(role: .user, text: userText))
         }
-        transcript.append(AITurn(role: .assistant, text: ""))
+        transcript.append(AITurn(role: .assistant, text: "", reads: reads))
         let turn = RunningTurn(
             assistantTurnID: transcript[transcript.count - 1].id, record: .interaction(userText),
             resumedInteractionID: interactionID

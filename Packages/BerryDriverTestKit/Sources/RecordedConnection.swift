@@ -432,10 +432,13 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     // MARK: TransactionLosingOnStop
 
-    /// Sets what `losesTransactionOnStop()` answers from now on.
+    /// Sets what `losesTransactionOnStop()` and `mayLoseTransactionOnStop`
+    /// answer from now on.
     public func reportTransactionLossOnStop(_ isLost: Bool) { state.losesTransactionOnStop = isLost }
 
     public func losesTransactionOnStop() async -> Bool { state.losesTransactionOnStop }
+
+    public nonisolated var mayLoseTransactionOnStop: Bool { state.losesTransactionOnStop }
 
     // MARK: ValueFormDeciding
 

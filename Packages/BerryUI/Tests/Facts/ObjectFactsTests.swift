@@ -215,6 +215,7 @@ struct ObjectFactsTests {
         let accounts = [
             AccountInfo(AccountName("ann", host: "build01.corp.example"), isAdministrator: true),
             AccountInfo(AccountName("mysql.sys", host: "localhost"), canSignIn: false, isSystem: true),
+            AccountInfo(AccountName("web", database: "shop"), kind: .databaseUser(orphaned: false), hasHiddenLogin: true),
         ]
         let model = DatabaseUsersModel()
         #expect(text(TabFacts(users: model, everything)).contains("Nothing is loaded yet."))
@@ -226,6 +227,7 @@ struct ObjectFactsTests {
         await model.waitForReads()
         let said = text(TabFacts(users: model, everything))
         #expect(said.contains("User ann, superuser: yes, can log in: yes"), "\(said)")
+        #expect(said.contains("can log in: not checked"), "\(said)")
         #expect(!said.contains("corp.example") && !said.contains("mysql.sys"), "\(said)")
         #expect(said.contains("1 user the server made for itself"))
         #expect(!text(TabFacts(users: model, masked)).contains("ann"))

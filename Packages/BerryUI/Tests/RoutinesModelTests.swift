@@ -583,4 +583,21 @@ struct RoutinesModelTests {
         // The next reading sends no statement that nobody asked for.
         #expect(!routines.hasDetails)
     }
+
+    @Test func aReadingStoppedBeforeItsTurnAsksNothing() async throws {
+        let heard = Heard()
+        let routines = ProductionRoutines { _, _ in
+            heard.add("read")
+            return (UUID(), ListedRoutines.catalog(ListedRoutines.shop))
+        }
+        routines.start(details: false)
+        let reading = try #require(routines.check.task)
+        routines.stop()
+        await reading.value
+        #expect(heard.texts.isEmpty && !routines.check.isReading && !routines.check.hasResult)
+        // The next press reads.
+        routines.start(details: false)
+        await routines.check.task?.value
+        #expect(heard.texts == ["read"] && routines.check.hasResult)
+    }
 }

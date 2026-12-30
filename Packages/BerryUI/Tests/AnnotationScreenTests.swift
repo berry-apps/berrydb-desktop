@@ -252,7 +252,8 @@ struct AnnotationScreenTests {
     @Test func tabGoesFromOneTextToTheNext() async throws {
         let orders = try NamedOrders(), page = await orders.page(), editor = try #require(page.names)
         let columns = try #require(page.detail.value).columns.map(\.name)
-        let last = Spot(column: try #require(columns.last), field: .description)
+        let lastColumn = try #require(columns.last)
+        let last = Spot(column: lastColumn, field: .description)
         func goOn(with text: String? = nil) async {
             if let text { editor.draft?.text = text }
             editor.goOn()

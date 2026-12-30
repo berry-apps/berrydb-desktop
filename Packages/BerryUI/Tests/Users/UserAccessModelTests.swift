@@ -154,6 +154,57 @@ struct UserAccessModelTests {
         #expect(UserAccessText.accessRefusal(emptyHost) == UserAccessText.emptyHost)
     }
 
+    @Test func aLoginThatWasNotSeenIsSaid() {
+        let name = AccountName("web", database: "shop")
+        let hidden = AccountInfo(name, kind: .databaseUser(orphaned: false), hasHiddenLogin: true)
+        #expect(UserAccessText.summary(hidden) == "User, login not seen")
+        #expect(UserAccessText.signIn(hidden) == "Not checked whether it can sign in")
+        #expect(UserAccessText.passwordRefusal(hidden) == "Its login has the password, and that login was not seen.")
+        let windows = AccountInfo(name, kind: .windowsUser, hasHiddenLogin: true)
+        #expect(UserAccessText.summary(windows) == "Windows user · Not checked whether it can sign in")
+        let made = AccountInfo(name, kind: .databaseUser(orphaned: false), canSignIn: false)
+        #expect(UserAccessText.summary(made) == "User without a login" && UserAccessText.signIn(made) == "Cannot sign in")
+        #expect(UserAccessText.passwordRefusal(made) == "It has no login, so it has no password.")
+        #expect(UserAccessText.signIn(AccountInfo(name)) == nil)
+    }
+
+    /// A login can hold something in a database that is not open.
+    @Test func anEmptyListNamesWhatWasRead() {
+        func said(_ product: AccessScope.Product, _ database: String?) -> String {
+            UserAccessText.noPrivileges(AccessScope(reader: AccountName("sa"), database: database, product: product))
+        }
+        let both = "No privileges on the server or in the database “shop” are recorded for this account."
+        #expect(said(.sqlServer, "shop") == both && said(.postgres(version: 170_000), "shop") == both)
+        #expect(said(.azureSQLDatabase, "shop") == "No privileges in the database “shop” are recorded for this account.")
+        #expect(said(.mariadb, nil) == "No privileges are recorded for this account.")
+    }
+
+    /// A table has no list below that an administrator could reach beyond.
+    @Test func whoReachesATableIsCountedApart() async throws {
+        let (model, source, _) = self.model()
+        model.load(from: source)
+        await model.waitForReads()
+        model.show(.tables)
+        model.select(TableRef(database: "sales", name: "orders"))
+        await model.waitForReads()
+        let access = try #require(model.tableAccess.value)
+        #expect(UserAccessText.reach(access) == "Can reach this table: 2")
+        let administrator = try #require(access.first { $0.administrator != nil })
+        #expect(UserAccessText.reasons(administrator).first == "Superuser or server administrator. It can do everything on this server.")
+        let kept = TableAccess(
+            account: AccountInfo(AccountName("web")), administrator: nil, verbs: [], columnVerbs: [], deniedColumnVerbs: [],
+            entries: [], missingGate: AccessGate(privilege: "USAGE", object: AccessObject(.schema, database: "shop", schema: "sales"))
+        )
+        #expect(UserAccessText.reach(access + [kept]) == "Can reach this table: 2 · Kept from it: 1")
+        let later = TableAccess(
+            account: AccountInfo(AccountName("ops")), administrator: .possible([AccountName("postgres")]), verbs: [], columnVerbs: [],
+            deniedColumnVerbs: [], entries: [], missingGate: nil, needsSetRole: true
+        )
+        #expect(UserAccessText.reach(access + [later]) == "Can reach this table: 2 · only after SET ROLE: 1")
+        #expect(UserAccessText.reach([kept, later]) == "Can reach this table: 0 · only after SET ROLE: 1 · Kept from it: 1")
+        #expect(UserAccessText.administrator(.itself, isAboveList: true).hasSuffix("whatever is listed below."))
+    }
+
     @Test func aDeniedColumnIsSaid() {
         let access = TableAccess(
             account: AccountInfo(AccountName("app")), administrator: nil, verbs: [.read, .insert], columnVerbs: [], deniedColumnVerbs: [.read],

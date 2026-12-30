@@ -1077,6 +1077,11 @@ public actor SQLServerConnection: TransactionStateReporting, TransactionLosingOn
         (try? await inTurn { try undoesTransactionOnStop($0) }) ?? true
     }
 
+    /// Always: XACT_ABORT is on by default while a trigger runs
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql),
+    /// a procedure can set it for itself, and the server tells neither.
+    public nonisolated var mayLoseTransactionOnStop: Bool { true }
+
     // MARK: - PlanCapturing
 
     /// The turn is held from the first batch to the last, and nothing in

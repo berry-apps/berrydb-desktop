@@ -86,6 +86,9 @@ struct UnsavedWork {
         /// Typed in a cell that has not been left yet.
         case cellText
         case openTransaction
+        /// An open transaction on a connection that goes on. A statement in it
+        /// is stopped, and may take it along.
+        case transactionAtRisk
         /// A backup that is still running. Its unfinished file is removed.
         case runningBackup(of: String)
         /// A restore or an import of the file with this name that is still
@@ -98,8 +101,9 @@ struct UnsavedWork {
         /// A command-line client with this name that reads the file. It is a
         /// process of its own, which the app cannot stop.
         case runningClient(String, file: String)
-        /// The statements that run in the editor with this title. What they
-        /// did in an open transaction goes with `openTransaction`.
+        /// The statements that run in the editor or the query tab with this
+        /// title. What they did in an open transaction goes with
+        /// `openTransaction` or `transactionAtRisk`.
         case runningScript(in: String)
         /// Work of a screen with this title that reads the database and writes
         /// a file (`startWork`). Its unfinished file is removed.
@@ -108,12 +112,13 @@ struct UnsavedWork {
         /// on from is not kept, and `keepsNumbers` when the numbers so far are.
         case runningReading(of: String, keepsNumbers: Bool)
 
-        /// Work that the step stops, not something typed that it loses.
+        /// Work that the step stops and what depends on how it ends, not
+        /// something that the step loses for certain.
         var isRunning: Bool {
             switch self {
             case .rowChanges, .text, .annotation, .tableDesign, .newTable, .plannedChanges, .document, .cellText, .openTransaction: false
-            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript, .runningWork,
-                 .runningReading: true
+            case .transactionAtRisk, .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript,
+                 .runningWork, .runningReading: true
             }
         }
 
@@ -178,16 +183,23 @@ struct WaitingStep {
 extension WorkspaceViewModel {
     /// What `step` would lose of `tabs`, or of the whole workspace.
     func unsavedWork(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) -> UnsavedWork {
-        let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
+        let ending = tabsEnding(with: step, closing: tabs)
+        let affected = ending.map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
-        work.items += plannedChanges(before: step, closing: tabs ?? tabsEnding(with: step))
+        work.items += plannedChanges(before: step, closing: ending)
         // The key browser stands in place of the tabs.
         if tabs == nil, let keyBrowser = keyWorkspace?.browser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
-        if endsTransaction(step) {
-            if transaction.isActive { work.items.append(.openTransaction) }
-            // It runs on the connection, whichever tab it was started from.
-            work.items += runningWork.items
+        let isEnd = endsTransaction(step)
+        if transaction.isActive {
+            if isEnd {
+                work.items.append(.openTransaction)
+            } else if mayLoseTransaction(with: work.items)
+                || step == .closingTabs && ending.contains(where: { mayLoseTransactionWithRead(of: $0) }) {
+                work.items.append(.transactionAtRisk)
+            }
         }
+        // It runs on the connection, whichever tab it was started from.
+        if isEnd { work.items += runningWork.items }
         work.mayFinishOnServer = session?.capabilities.cancelQuery != true && work.items.contains(where: \.keepsWhatFinishes)
         // Saving into a connection that is about to go keeps nothing.
         let losing = affected.filter { !$0.items.isEmpty }
@@ -198,13 +210,37 @@ extension WorkspaceViewModel {
     }
 
     /// A tab in a window of its own stays open, with the connection, when the
-    /// workspace's window closes. From then on it is all that is left of the
-    /// workspace.
+    /// workspace's window closes. From then on all that is left of the
+    /// workspace is such tabs, and the screens that one of them has opened in
+    /// the main window, which comes back for them. The first question of that
+    /// window has named its other tabs.
     func tabsEnding(with step: UnsavedWork.Step) -> [WorkspaceTab] {
         switch step {
+        case .closingWindow where isClosed: screensOfWindow
         case .closingWindow: tabs.filter { !detachedTabIDs.contains($0.id) }
-        case .quitting where isClosed, .resetting where isClosed: tabs.filter { detachedTabIDs.contains($0.id) }
+        case .quitting where isClosed, .resetting where isClosed:
+            tabs.filter { detachedTabIDs.contains($0.id) } + screensOfWindow
         default: tabs
+        }
+    }
+
+    /// The same when `step` closes `closed`, nil for the whole workspace. The
+    /// last tab in a window of its own takes the screens of the main window
+    /// with it.
+    private func tabsEnding(with step: UnsavedWork.Step, closing closed: [WorkspaceTab]?) -> [WorkspaceTab] {
+        guard let closed else { return tabsEnding(with: step) }
+        guard endsTransaction(step), closed.contains(where: { detachedTabIDs.contains($0.id) }) else { return closed }
+        let ids = Set(closed.map(\.id))
+        return closed + screensOfWindow.filter { !ids.contains($0.id) }
+    }
+
+    /// The tools and screens that have no window of their own.
+    var screensOfWindow: [WorkspaceTab] {
+        tabs.filter { tab in
+            switch tab {
+            case .tool, .screen: !detachedTabIDs.contains(tab.id)
+            default: false
+            }
         }
     }
 
@@ -213,6 +249,30 @@ extension WorkspaceViewModel {
         case .closingWindow: detachedTabIDs.isEmpty
         case .closingTabs: isClosed && detachedTabIDs.count == 1
         default: step.endsTransaction
+        }
+    }
+
+    /// Whether a statement among `items`, which is stopped, can take the open
+    /// transaction with it. Another tab can go on with the connection.
+    ///
+    /// It is certain on no engine. A script is among them when any of its
+    /// statements changes something, and SQLite keeps the transaction when it
+    /// runs one of the others. PostgreSQL goes back to a savepoint of the user
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+    /// The statement can also end before the stop reaches it.
+    private func mayLoseTransaction(with items: [UnsavedWork.Item]) -> Bool {
+        session?.mayLoseTransactionOnStop == true && items.contains { if case .runningScript = $0 { true } else { false } }
+    }
+
+    /// Whether the open transaction can be lost when what `tab` reads is
+    /// stopped. A tab that closes stops it all the same, after a question. A
+    /// window leaves it running, for the tab that goes on with the connection.
+    func mayLoseTransactionWithRead(of tab: WorkspaceTab) -> Bool {
+        guard transaction.isActive, session?.mayLoseTransactionWithRead == true else { return false }
+        return switch tab {
+        case .table(let state): state.buffer.isStatementRunning
+        case .editor(let document): document.results.contains { $0.buffer.isStatementRunning }
+        default: false
         }
     }
 
@@ -229,7 +289,7 @@ extension WorkspaceViewModel {
             let changes = Self.rowChanges(rows, in: tab.title)
             if case .replacingResults = step { return changes }
             let losesText = document.isDirty && !(step.keepsStoredText && comesBack(document))
-            return changes + (losesText ? [.text(of: tab.title)] : []) + runningScript(document, before: step)
+            return changes + (losesText ? [.text(of: tab.title)] : []) + runningScript(in: tab, document.isChangingData, before: step)
         case .alterTable(let draft):
             // The diagrams list its edits, and lose them with the last one.
             guard !draft.isHeldByDiagram else { return [] }
@@ -242,11 +302,11 @@ extension WorkspaceViewModel {
         case .collection(let state):
             return state.isEditingDocument ? [.document(in: tab.title)] : []
         case .mongoShell(let state):
-            return state.isDirty ? [.text(of: tab.title)] : []
+            return (state.isDirty ? [.text(of: tab.title)] : []) + runningScript(in: tab, state.isChangingData, before: step)
         case .qdrantQuery(let state):
-            return state.isDirty ? [.text(of: tab.title)] : []
+            return (state.isDirty ? [.text(of: tab.title)] : []) + runningScript(in: tab, state.isChangingData, before: step)
         case .elasticsearchQuery(let state):
-            return state.isDirty ? [.text(of: tab.title)] : []
+            return (state.isDirty ? [.text(of: tab.title)] : []) + runningScript(in: tab, state.isChangingData, before: step)
         case .dynamoDBQuery(let state):
             if case .replacingResults = step { return [] }
             let item: [UnsavedWork.Item] = state.editor?.isDirty == true ? [.document(in: tab.title)] : []
@@ -283,10 +343,12 @@ extension WorkspaceViewModel {
 
     /// Only statements that change something: stopping a read loses nothing
     /// that running it again would not bring back.
-    private func runningScript(_ document: EditorDocument, before step: UnsavedWork.Step) -> [UnsavedWork.Item] {
+    private func runningScript(
+        in tab: WorkspaceTab, _ isChangingData: @autoclosure () -> Bool, before step: UnsavedWork.Step
+    ) -> [UnsavedWork.Item] {
         let isStopped = if case .closingTabs = step { true } else { step.endsTransaction }
-        guard isStopped, document.isChangingData else { return [] }
-        return [.runningScript(in: document.title)]
+        guard isStopped, isChangingData() else { return [] }
+        return [.runningScript(in: tab.title)]
     }
 
     private static func rowChanges(_ count: Int, in title: String) -> [UnsavedWork.Item] {
@@ -402,7 +464,7 @@ extension WorkspaceViewModel {
     /// Nothing that the person chose to lose is stored after that, by a view
     /// that saves when it goes away or by a save that has begun.
     private func discardTexts(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) {
-        for tab in tabs ?? tabsEnding(with: step) {
+        for tab in tabsEnding(with: step, closing: tabs) {
             switch tab {
             case .object(let state) where state.names?.hasUnsavedText == true: state.names?.discard()
             case .tool(.insights): findingsModel.answers.discard()
@@ -446,7 +508,7 @@ extension WorkspaceViewModel {
 
     /// Why a text was not saved stands beside it.
     private func showUnsavedTab(of tabs: [WorkspaceTab]?, before step: UnsavedWork.Step) {
-        guard let tab = (tabs ?? tabsEnding(with: step)).first(where: { !unsavedItems(of: $0, before: step).isEmpty }),
+        guard let tab = tabsEnding(with: step, closing: tabs).first(where: { !unsavedItems(of: $0, before: step).isEmpty }),
               !groups.contains(where: { $0.activeTabID == tab.id })
         else { return }
         activeTabID = tab.id
@@ -841,6 +903,8 @@ enum UnsavedWorkAlert {
             String(localized: "Text being typed in a cell", bundle: bundle)
         case .openTransaction:
             String(localized: "Open transaction, to be rolled back", bundle: bundle)
+        case .transactionAtRisk:
+            String(localized: "Open transaction: it may be rolled back when its running statement stops", bundle: bundle)
         case .runningBackup(let name):
             String(localized: "Backup “\(name)”: it stops, and no backup is saved", bundle: bundle)
         case .runningRestore(let file, isUndone: true):

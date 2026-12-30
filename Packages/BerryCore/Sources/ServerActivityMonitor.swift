@@ -275,4 +275,8 @@ struct MonitorQuerying: ActivityQuerying {
         }
         return ActivityRows(columns: columns, rows: rows)
     }
+
+    func rows(_ statement: String, within limit: Duration) async throws -> ActivityRows? {
+        try await boundedResult(within: limit) { try await rows(statement) }
+    }
 }

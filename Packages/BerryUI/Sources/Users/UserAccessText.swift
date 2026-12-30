@@ -23,13 +23,24 @@ enum UserAccessText {
         scope.database.map { L("Objects of the database “\($0)” only") }
     }
 
+    /// Where an account holds nothing. A login can hold something in a database
+    /// that is not open, so what was read is named.
+    static func noPrivileges(_ scope: AccessScope) -> String {
+        guard let database = scope.database else { return L("No privileges are recorded for this account.") }
+        return scope.product == .azureSQLDatabase
+            ? L("No privileges in the database “\(database)” are recorded for this account.")
+            : L("No privileges on the server or in the database “\(database)” are recorded for this account.")
+    }
+
     /// What the reading does not cover and can matter for an audit.
     static func notIncluded(_ product: AccessScope.Product) -> String {
         switch product {
         case .postgres:
             L("Not included: default privileges for future tables, row-level security, large objects, foreign servers and the system schemas.")
-        case .mysql, .mariadb:
+        case .mysql:
             L("Not included: PROXY grants, and what views and routines read with the rights of their definer.")
+        case .mariadb:
+            L("Not included: PROXY grants, DENY (a denied privilege is still listed), and what views and routines read with the rights of their definer.")
         case .sqlServer, .azureSQLDatabase:
             L("Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys.")
         }
@@ -58,7 +69,8 @@ enum UserAccessText {
         case .entraUser, .entraGroup: L("Microsoft Entra ID keeps its password.")
         case .external(let method): L("It signs in with \(method), not with a password kept on this server.")
         case .role: L("A role that cannot sign in needs no password.")
-        case .databaseUser: L("It has no login, so it has no password.")
+        case .databaseUser:
+            account.hasHiddenLogin ? L("Its login has the password, and that login was not seen.") : L("It has no login, so it has no password.")
         }
     }
 
@@ -66,14 +78,6 @@ enum UserAccessText {
     static func accessRefusal(_ account: AccountInfo) -> String? {
         if account.hasEmptyHost { return emptyHost }
         return account.kind == .role ? L("What a role may do reaches everybody in it. Only users are changed here.") : nil
-    }
-
-    /// The predefined roles of PostgreSQL that lead out of the database
-    /// (https://www.postgresql.org/docs/current/predefined-roles.html).
-    static func risk(of role: AccountName, scope: AccessScope) -> String? {
-        let roles = ["pg_execute_server_program", "pg_read_server_files", "pg_write_server_files"]
-        guard case .postgres = scope.product, roles.contains(role.name) else { return nil }
-        return L("Reaches the files or programs of the server, which can be used to become a superuser.")
     }
 
     /// An account that can sign in and has members is both.
@@ -92,8 +96,15 @@ enum UserAccessText {
         case .external(let method): L("Signs in with \(method)")
         case .role: L("Role")
         case .databaseUser(orphaned: true): L("Orphaned: its login is gone")
-        case .databaseUser(orphaned: false): L("User without a login")
+        case .databaseUser(orphaned: false): account.hasHiddenLogin ? hiddenLogin : L("User without a login")
         }
+    }
+
+    static var hiddenLogin: String { L("User, login not seen") }
+
+    /// Nil for an account that can.
+    static func signIn(_ account: AccountInfo) -> String? {
+        account.hasHiddenLogin ? L("Not checked whether it can sign in") : account.canSignIn ? nil : L("Cannot sign in")
     }
 
     /// The line below the name in the list.
@@ -102,7 +113,7 @@ enum UserAccessText {
         if account.isAdministrator { parts.append(L("Superuser")) }
         switch account.kind {
         case .role, .databaseUser: break
-        default: if !account.canSignIn { parts.append(L("Cannot sign in")) }
+        default: if let signIn = Self.signIn(account) { parts.append(signIn) }
         }
         return parts.joined(separator: " · ")
     }
@@ -111,14 +122,18 @@ enum UserAccessText {
         names.map(\.text).joined(separator: " → ")
     }
 
-    static func administrator(_ access: AdministratorAccess) -> String {
+    /// - Parameter isAboveList: a list of what the account holds follows.
+    static func administrator(_ access: AdministratorAccess, isAboveList: Bool) -> String {
         switch access {
         case .itself:
-            L("Superuser or server administrator. It can do everything on this server, whatever is listed below.")
+            isAboveList ? L("Superuser or server administrator. It can do everything on this server, whatever is listed below.")
+                : L("Superuser or server administrator. It can do everything on this server.")
         case .through(let path):
-            L("Server administrator through \(Self.path(path)). It can do everything on this server, whatever is listed below.")
+            isAboveList ? L("Server administrator through \(Self.path(path)). It can do everything on this server, whatever is listed below.")
+                : L("Server administrator through \(Self.path(path)). It can do everything on this server.")
         case .possible(let path):
-            L("Can become a superuser with SET ROLE, through \(Self.path(path)). The list below does not include that.")
+            isAboveList ? L("Can become a superuser with SET ROLE, through \(Self.path(path)). The list below does not include that.")
+                : L("It can become a superuser with SET ROLE, through \(Self.path(path)).")
         }
     }
 
@@ -161,10 +176,22 @@ enum UserAccessText {
 
     static func place(_ object: AccessObject) -> String {
         switch object.level {
-        case .server: L("the whole server")
-        case .database: L("the database “\(name(object))”")
-        case .schema: L("the schema “\(name(object))”")
-        case .table, .column, .routine, .principal: L("the table “\(name(object))”")
+        // One of its settings has a name.
+        case .server: return object.name ?? L("the whole server")
+        case .database: return L("the database “\(name(object))”")
+        case .schema: return L("the schema “\(name(object))”")
+        case .principal:
+            // As MySQL writes a right to act as anybody.
+            if object.name?.isEmpty == true { return L("every account") }
+            return object.classWord?.hasSuffix("ROLE") == true ? L("the role “\(name(object))”") : L("the account “\(name(object))”")
+        case .table, .column, .routine:
+            // Those of one place, counted by the server.
+            guard object.name != nil else {
+                let place = Self.place(AccessObject(object.schema == nil ? .database : .schema, database: object.database, schema: object.schema))
+                if object.level == .column { return L("columns of tables in \(place)") }
+                return object.level == .routine ? L("functions and procedures in \(place)") : L("tables in \(place)")
+            }
+            return object.level == .routine ? L("the routine “\(name(object))”") : L("the table “\(name(object))”")
         }
     }
 
@@ -238,10 +265,11 @@ enum UserAccessText {
         let user = access.account.name.text
         var rows: [[String]] = []
         if let administrator = access.administrator {
-            rows.append([user, level(.server), L("Whole server"), L("All rights"), Self.administrator(administrator), ""])
+            let reach = Self.administrator(administrator, isAboveList: !access.objects.isEmpty)
+            rows.append([user, level(.server), L("Whole server"), L("All rights"), reach, ""])
         }
         for role in access.roles {
-            rows.append([user, L("Role"), role.name.text, "", path(AccessEntry.shownRoles(role.path)), ""])
+            rows.append([user, L("Role"), role.name.text, "", path(AccessEntry.shownRoles(role.path, of: access.account.name)), ""])
         }
         for object in access.objects {
             let note = object.missingGate.map(gate) ?? ""
@@ -261,7 +289,7 @@ enum UserAccessText {
         return csv([L("Table"), L("User"), L("Access"), L("Source")], rows, scope, readAt)
     }
 
-    private static func csv(_ columns: [String], _ rows: [[String]], _ scope: AccessScope, _ readAt: Date) -> String {
+    static func csv(_ columns: [String], _ rows: [[String]], _ scope: AccessScope, _ readAt: Date) -> String {
         let place = [scope.database ?? "", readAt.formatted(.iso8601)]
         return ClipboardFormatter.csv(
             columns: (columns + [L("Database"), L("Read at")]).map { ColumnMeta(name: $0, declaredType: "text") },
@@ -269,9 +297,21 @@ enum UserAccessText {
         )
     }
 
+    /// How many accounts of the list can do something to the table, how many
+    /// can after `SET ROLE`, and how many hold a privilege that a denial or a
+    /// missing one keeps from it.
+    static func reach(_ access: [TableAccess]) -> String {
+        let later = access.count(where: \.needsSetRole)
+        let kept = access.count { $0.verbs.isEmpty && $0.columnVerbs.isEmpty } - later
+        var parts = [L("Can reach this table: \(access.count - later - kept)")]
+        if later > 0 { parts.append(L("only after SET ROLE") + ": " + later.formatted()) }
+        if kept > 0 { parts.append(L("Kept from it: \(kept)")) }
+        return parts.joined(separator: " · ")
+    }
+
     /// Why an account reaches a table, one line per way.
     static func reasons(_ access: TableAccess) -> [String] {
-        var lines = access.administrator.map { [administrator($0)] } ?? []
+        var lines = access.administrator.map { [administrator($0, isAboveList: false)] } ?? []
         lines += access.entries.map { "\(name($0.grant.object)): \(privileges($0)) – \(source($0))" }
         if let missing = access.missingGate { lines.append(gate(missing)) }
         return lines

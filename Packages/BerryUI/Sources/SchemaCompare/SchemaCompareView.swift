@@ -114,10 +114,7 @@ struct SchemaCompareView: View {
     private var chooser: some View {
         HStack(alignment: .pickers, spacing: BerryTheme.Space.md) {
             side(.source)
-            Button { model.swapSides() } label: { Image(systemName: "arrow.left.arrow.right") }
-                .help(L("Swap Source and Target"))
-                .accessibilityLabel(L("Swap Source and Target"))
-                .disabled(model.isRunning)
+            SwapSidesButton { model.swapSides() }.disabled(model.isRunning)
             side(.target)
             if model.isRunning {
                 Button(L("Cancel")) { model.cancel() }
@@ -139,10 +136,10 @@ struct SchemaCompareView: View {
                 if let file = choice.origin.file {
                     LabeledContent(title) { Text(file.name).lineLimit(1).truncationMode(.middle).help(file.name) }
                 } else {
-                    Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
-                        Text(L("Choose a connection")).tag(UUID?.none)
-                        ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
-                    }
+                    ConnectionPicker(
+                        title: title, connections: connections, label: model.label(of:),
+                        selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })
+                    )
                 }
                 Picker(L("Schema"), selection: schema(of: side)) {
                     Text(L("All schemas")).tag(String?.none)

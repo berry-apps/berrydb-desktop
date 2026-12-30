@@ -97,12 +97,17 @@ extension PostgresDialect: AccountReading {
             schema: "AND n.nspname = \(stringLiteral(table.database ?? "public"))",
             relation: "AND c.relname = \(stringLiteral(table.name))", withRoutines: false
         )
-        let roles = try await rows("SELECT rolname AS name FROM pg_roles WHERE rolname LIKE 'pg\\_%'", server)
-        return try await rows(Self.grants(on: objects, where: "true"), server).compactMap(Self.grant)
-            + Self.predefined(for: roles.compactMap { $0.text("name") }.map { AccountName($0) }, scope: scope)
+        let predefined = try await predefinedGrants(server, scope: scope)
+        return try await rows(Self.grants(on: objects, where: "true"), server).compactMap(Self.grant) + predefined
     }
 
-    private static func grant(_ row: AccountRow) -> AccessGrant? {
+    /// Those of the predefined roles that this version has.
+    func predefinedGrants(_ server: any ActivityQuerying, scope: AccessScope) async throws -> [AccessGrant] {
+        let roles = try await rows("SELECT rolname AS name FROM pg_roles WHERE rolname LIKE 'pg\\_%'", server)
+        return Self.predefined(for: roles.compactMap { $0.text("name") }.map { AccountName($0) }, scope: scope)
+    }
+
+    static func grant(_ row: AccountRow) -> AccessGrant? {
         guard let level = self.level(row.text("level")) else { return nil }
         let object = AccessObject(
             level, database: row.text("db"), schema: row.text("schema"), name: row.text("name"), column: row.text("col")
@@ -134,7 +139,20 @@ extension PostgresDialect: AccountReading {
     /// listed only when someone changed theirs: by default PUBLIC may run
     /// every one, and a list of them would hide the rest. `maker` is the
     /// owner also for a column, which has none of its own.
-    private static func objects(schema: String = "", relation: String = "", withRoutines: Bool = true) -> String {
+    static func objects(
+        schema: String = "", relation: String = "", withRelations: Bool = true, withRoutines: Bool = true, withTemplates: Bool = false
+    ) -> String {
+        let relations = """
+            UNION ALL
+            SELECT 'table', current_database(), n.nspname::text, c.relname::text, NULL, c.relowner,
+                   coalesce(c.relacl, acldefault((CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END)::"char", c.relowner)), c.relowner
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND \(userSchemas) \(schema) \(relation)
+            UNION ALL
+            SELECT 'column', current_database(), n.nspname::text, c.relname::text, a.attname::text, NULL, a.attacl, c.relowner
+            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE a.attacl IS NOT NULL AND NOT a.attisdropped AND \(userSchemas) \(schema) \(relation)
+            """
         let routines = """
             UNION ALL
             SELECT 'routine', current_database(), n.nspname::text, p.proname::text,
@@ -145,20 +163,12 @@ extension PostgresDialect: AccountReading {
         return """
             SELECT 'database' AS level, d.datname AS db, NULL::text AS schema, NULL::text AS name, NULL::text AS col,
                    d.datdba AS owner, coalesce(d.datacl, acldefault('d', d.datdba)) AS acl, d.datdba AS maker
-            FROM pg_database d WHERE \(relation.isEmpty ? "NOT d.datistemplate" : "d.datname = current_database()")
+            FROM pg_database d WHERE \(withTemplates ? "true" : relation.isEmpty ? "NOT d.datistemplate" : "d.datname = current_database()")
             UNION ALL
             SELECT 'schema', current_database(), n.nspname::text, NULL, NULL, n.nspowner, coalesce(n.nspacl, acldefault('n', n.nspowner)),
                    n.nspowner
             FROM pg_namespace n WHERE \(userSchemas) \(schema)
-            UNION ALL
-            SELECT 'table', current_database(), n.nspname::text, c.relname::text, NULL, c.relowner,
-                   coalesce(c.relacl, acldefault((CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END)::"char", c.relowner)), c.relowner
-            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND \(userSchemas) \(schema) \(relation)
-            UNION ALL
-            SELECT 'column', current_database(), n.nspname::text, c.relname::text, a.attname::text, NULL, a.attacl, c.relowner
-            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE a.attacl IS NOT NULL AND NOT a.attisdropped AND \(userSchemas) \(schema) \(relation)
+            \(withRelations ? relations : "")
             \(withRoutines ? routines : "")
             """
     }
@@ -169,7 +179,7 @@ extension PostgresDialect: AccountReading {
     /// The same privilege from two grantors is two rows, and each is taken
     /// back by its own grantor
     /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
-    private static func grants(on objects: String, where isHolder: String) -> String {
+    static func grants(on objects: String, where isHolder: String) -> String {
         """
         WITH o AS (\(objects))
         SELECT o.level, o.db, o.schema, o.name, o.col, h.rolname AS holder, false AS owned, x.is_grantable AS grantable,
@@ -185,7 +195,7 @@ extension PostgresDialect: AccountReading {
     }
 
     /// Rights a role has by its attributes, which its members do not get.
-    private static func attributes(where isHolder: String) -> String {
+    static func attributes(where isHolder: String) -> String {
         """
         SELECT 'server', NULL, NULL, NULL, NULL, h.rolname, false, false,
                concat_ws(',', CASE WHEN h.rolcreaterole THEN 'CREATEROLE' END, CASE WHEN h.rolcreatedb THEN 'CREATEDB' END,

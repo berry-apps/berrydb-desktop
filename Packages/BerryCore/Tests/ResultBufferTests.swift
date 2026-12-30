@@ -45,6 +45,20 @@ struct ResultBufferTests {
         return buffer
     }
 
+    /// A stop reaches nothing on the server before that.
+    @Test func aStatementRunsOnceItIsSent() {
+        let buffer = ResultBuffer(), run = StatementRun()
+        #expect(!buffer.isStatementRunning)
+        let (endless, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        buffer.consume(endless, run: run)
+        #expect(buffer.state == .running && !buffer.isStatementRunning)
+        let isSent = run.begin("SELECT 1", driver: .postgres)
+        #expect(isSent && buffer.isStatementRunning)
+        buffer.cancel()
+        #expect(!buffer.isStatementRunning)
+        continuation.finish()
+    }
+
     /// The time belongs to the statement, and each change of the rows can be
     /// told from the version.
     @Test func theRowsSayWhenTheyWereRead() async {

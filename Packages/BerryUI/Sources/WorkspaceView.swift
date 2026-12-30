@@ -168,6 +168,7 @@ public struct WorkspaceView: View {
             aiController.resolveArtifactID = { tabID in viewModel.artifactID(forTab: tabID) }
             aiController.linkArtifact = { tabID, artifactID in viewModel.setArtifactID(artifactID, forTab: tabID) }
             aiController.openArtifact = { artifactID in viewModel.openArtifact(id: artifactID) }
+            aiController.openResult = { artifactID, version in viewModel.openArtifact(id: artifactID, version: version) }
             aiController.openObject = { objectID in viewModel.selectObject(id: objectID) }
             aiController.openTextInTab = { text in viewModel.newEditorTab(text: text) }
             aiController.openMermaidInTab = { source in viewModel.openMermaidDiagram(source: source) }
@@ -2683,6 +2684,8 @@ public struct WorkspaceView: View {
                     onCreate: { design in await viewModel.applyUserDesign(design) },
                     onClose: close
                 )
+                // What an account reaches is read in one database.
+                .onChange(of: viewModel.listedDatabase) { viewModel.loadUsers(into: viewModel.usersModel) }
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             } else if viewModel.dataSourceSession != nil, viewModel.userManagementSupported {
                 DataSourceUserManagementView(

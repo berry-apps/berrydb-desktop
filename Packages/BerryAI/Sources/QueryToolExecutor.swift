@@ -1093,6 +1093,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             func remaining() -> TimeInterval? {
                 maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
             }
+            var ranStatement: Bool? = request.measured != nil
             var result: [String: Any]
             do {
                 result = try await drainPlan(
@@ -1100,6 +1101,8 @@ public final class QueryToolExecutor: AIToolExecutor {
                 )
             } catch let error as DriverError where readOnly != nil && Self.isReadOnlyConnectionGone(error) {
                 request = request.estimated(because: .noReadOnlyConnection)
+                // It can have begun before the connection was lost.
+                ranStatement = nil
                 result = try await drainPlan(
                     request, on: nil, session: session, lease: lease, timeoutOverrideSeconds: remaining()
                 )
@@ -1107,7 +1110,9 @@ public final class QueryToolExecutor: AIToolExecutor {
             if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
             if hidesTransaction(from: request, of: session) { result["plan_scope"] = Self.besideTransaction }
             if read != nil { result["plan_of"] = Self.ofQueryOnly }
-            return .ok(Self.json(result))
+            var outcome = ToolOutcome.ok(Self.json(result))
+            outcome.planRanStatement = ranStatement
+            return outcome
         } catch is CancellationError {
             return .denied
         } catch {

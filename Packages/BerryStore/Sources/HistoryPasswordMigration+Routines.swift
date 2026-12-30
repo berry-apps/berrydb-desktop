@@ -9,9 +9,10 @@ extension HistoryPasswordMigration.Rule {
     /// The rule is that of the build that runs the migration, unlike
     /// `accounts`, so two stores can differ by that build. When the rule
     /// learns more, rows that were read here need a new migration with it.
-    static let routines = Self(words: SQLSecretRedactor.wordsOfRoutines, heads: SQLSecretRedactor.headsOfRoutines) { sql, driver in
-        readAgain(sql, driver) { SQLSecretRedactor.holdsRoutine(sql, driver: $0) }
-    }
+    static let routines = Self(
+        words: SQLSecretRedactor.wordsOfRoutines, heads: SQLSecretRedactor.headsOfRoutines, readsBehindNUL: true,
+        read: { sql, driver in readAgain(sql, driver) { SQLSecretRedactor.holdsRoutine(sql, driver: $0) } }
+    )
 
     /// The work of the migration `v255-read-history-again`: every other
     /// statement is read by the rule of `SQLSecretRedactor` too. A text with a
@@ -20,7 +21,7 @@ extension HistoryPasswordMigration.Rule {
     ///
     /// As there, the rule is that of the build that runs the migration.
     static let statements = Self(
-        words: SQLSecretRedactor.wordsOfPasswords, losesPlan: true,
+        words: SQLSecretRedactor.wordsOfPasswords, readsBehindNUL: true, losesPlan: true,
         read: { sql, driver in readAgain(sql, driver) { !SQLSecretRedactor.holdsRoutine(sql, driver: $0) } },
         readInResult: { readAgain($0, $1) { _ in true } }
     )

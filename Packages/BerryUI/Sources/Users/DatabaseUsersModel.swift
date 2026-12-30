@@ -18,6 +18,8 @@ struct DatabaseUsersSource: Sendable {
     var tableAccess: @Sendable (TableRef, AccountListing) async throws -> [TableAccess]
     /// Nil where the engine has no logins apart from its users.
     var logins: (@Sendable (AccountListing) -> LoginDatabasesSource)?
+    /// Nil where the privileges of all accounts cannot be read in one go.
+    var review: AccessReviewSource?
 }
 
 /// The accounts of a server and the access of the one, or to the table, that
@@ -27,7 +29,7 @@ struct DatabaseUsersSource: Sendable {
 @Observable
 final class DatabaseUsersModel {
     /// Which question the tab answers.
-    enum Subject: Hashable { case accounts, tables }
+    enum Subject: Hashable { case accounts, tables, review }
 
     enum Reading<Value> {
         case none, running
@@ -40,7 +42,12 @@ final class DatabaseUsersModel {
         }
     }
 
-    private(set) var listing: AccountListing?
+    private(set) var listing: AccountListing? {
+        didSet { accounts = Dictionary((listing?.accounts ?? []).map { ($0.name, $0) }) { first, _ in first } }
+    }
+    /// Those of `listing`: a review asks for each of its rows, and a server can
+    /// have thousands of accounts.
+    private var accounts: [AccountName: AccountInfo] = [:]
     private(set) var isLoading = false
     private(set) var loadError: String?
     private(set) var access: Reading<AccountAccess> = .none
@@ -55,6 +62,7 @@ final class DatabaseUsersModel {
     var filter = ""
     /// Accounts the server made for itself are left out until asked for.
     var showsSystemAccounts = false
+    let review = AccessReviewModel()
     private(set) var selection: AccountName?
     private(set) var table: TableRef?
 
@@ -66,7 +74,12 @@ final class DatabaseUsersModel {
     /// runs is dropped. The model lives as long as its window, so nothing of
     /// the connection before may stay on the screen or be acted on.
     func load(from source: DatabaseUsersSource?) {
-        if self.source?.place != source?.place { forget() }
+        let isSamePlace = self.source?.place == source?.place
+        if !isSamePlace { forget() }
+        // `USE` on MySQL leaves the server and all its accounts as they are.
+        let isSameServer = source?.review?.isOfWholeServer == true && self.source?.place.sessionID == source?.place.sessionID
+        review.use(source?.review, isSamePlace: isSamePlace || isSameServer)
+        if source?.review == nil, subject == .review { subject = .accounts }
         self.source = source
         loading?.cancel()
         reading?.cancel()
@@ -107,6 +120,7 @@ final class DatabaseUsersModel {
     func waitForReads() async {
         await loading?.value
         await reading?.value
+        await review.check.task?.value
     }
 
     func select(_ account: AccountName?) {
@@ -117,14 +131,32 @@ final class DatabaseUsersModel {
         readChoice()
     }
 
+    /// Whether the list has the account: one that a review names can be in a
+    /// database that this tab does not list.
+    func canOpen(_ account: AccountName) -> Bool { accounts[account] != nil }
+
     /// Chooses an account that another one's access names, and shows the list
     /// it is in.
     func open(_ account: AccountName) {
-        guard let found = listing?.accounts.first(where: { $0.name == account }) else { return }
+        guard let found = accounts[account] else { return }
         if found.isSystem { showsSystemAccounts = true }
         show(.accounts)
         filter = ""
         select(account)
+    }
+
+    /// The same for the account of a finding. The finding stays selected, for
+    /// the way back.
+    func open(_ risk: AccessRisk) {
+        review.selection = .risk(risk.id)
+        open(risk.account)
+    }
+
+    /// The account of a finding, if there is something to do about it here.
+    /// What everybody has is no account's, and a role can only be dropped.
+    func actionable(_ risk: AccessRisk) -> AccountInfo? {
+        guard risk.holder != .everyone, let account = accounts[risk.account] else { return nil }
+        return account.kind == .role && UserAccessText.dropRefusal(account, in: listing) != nil ? nil : account
     }
 
     func select(_ table: TableRef?) {
@@ -174,6 +206,7 @@ final class DatabaseUsersModel {
                 self.tableAccess = result
                 self.readAt = Date()
             }
+        case .review: review.readIfNeeded()
         }
     }
 

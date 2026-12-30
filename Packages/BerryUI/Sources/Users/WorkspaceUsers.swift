@@ -17,7 +17,25 @@ extension WorkspaceViewModel {
             accounts: { try await directory.accounts(on: session) },
             access: { try await directory.access(of: $0, in: $1, on: session) },
             tableAccess: { try await directory.access(to: $0, in: $1, on: session) },
-            logins: logins
+            logins: logins, review: accessReviewSource(on: session)
+        )
+    }
+
+    /// Nil for an engine whose accounts cannot be reviewed.
+    ///
+    /// A review takes up to two minutes. On a connection of its own it keeps
+    /// nobody from looking at one account meanwhile, and none is left open
+    /// after it.
+    private func accessReviewSource(on session: Session) -> AccessReviewSource? {
+        guard session.dialect is any AccessReviewing else { return nil }
+        let open = openReviewConnections
+        return AccessReviewSource(
+            name: session.displayName, isProduction: { [weak self] in self?.isSchemaReadOff ?? true }, isOfWholeServer: session.config.driver == .mysql,
+            review: { database in
+                let connections = open()
+                defer { Task { await connections.closeAll() } }
+                return try await AccountDirectory(connections: connections).review(on: session.requiring(database: database))
+            }
         )
     }
 

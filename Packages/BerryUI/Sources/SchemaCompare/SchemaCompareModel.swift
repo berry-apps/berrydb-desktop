@@ -169,7 +169,7 @@ final class SchemaCompareModel {
     /// The rows that pass the search and the filters, by outcome.
     private(set) var sections: [Section] = []
 
-    @ObservationIgnored private let profiles: @MainActor () -> [ConnectionProfile]
+    @ObservationIgnored let offered: OfferedConnections
     @ObservationIgnored private let storedSchemas: @MainActor (UUID) async -> [String]
     @ObservationIgnored private let read: Read
     @ObservationIgnored private let storage: Storage
@@ -177,7 +177,8 @@ final class SchemaCompareModel {
     @ObservationIgnored private let onIgnoring: @MainActor (SchemaComparison.Ignorable, Bool) -> Void
     /// What else than a server a side can be, and saving one as a file.
     let sources: SchemaSideSources
-    @ObservationIgnored private var task: Task<Void, Never>?
+    /// The reading or the working out that runs.
+    @ObservationIgnored private(set) var task: Task<Void, Never>?
     /// The work away from the main actor, which does not end with `task`.
     @ObservationIgnored private(set) var comparing: Task<Result<Outcome, any Error>, Never>?
     /// The sides the answers about renames are for, source first.
@@ -197,7 +198,7 @@ final class SchemaCompareModel {
     ) {
         self.source = Choice(profileID: source)
         target = Choice()
-        self.profiles = profiles
+        offered = OfferedConnections(profiles: profiles)
         self.storedSchemas = storedSchemas
         self.storage = storage
         self.sources = sources
@@ -210,17 +211,13 @@ final class SchemaCompareModel {
     /// those of its engine: the types and texts of two engines differ
     /// everywhere, and a list of that would say nothing.
     func connections(beside other: Choice? = nil) -> [ConnectionProfile] {
-        let wanted = other.flatMap { engine(of: $0) }?.family
-        return profiles().filter { profile in
-            guard let own = profile.driver.flatMap({ SchemaSnapshot.Engine(driver: $0) }) else { return false }
-            return wanted == nil || own == wanted
-        }
+        offered.list(of: other.flatMap { engine(of: $0) }?.family)
     }
 
-    func profile(_ id: UUID?) -> ConnectionProfile? { profiles().first { $0.id == id } }
+    func profile(_ id: UUID?) -> ConnectionProfile? { offered.profile(id) }
 
     /// What a connection is called in the pickers and in the result.
-    func label(of profile: ConnectionProfile) -> String { SchemaCompareText.label(of: profile, among: connections()) }
+    func label(of profile: ConnectionProfile) -> String { offered.label(of: profile) }
 
     /// Which database a side reads, in a sentence. It is the one saved in the
     /// connection, which need not be the one that is open in the workspace.
@@ -262,7 +259,7 @@ final class SchemaCompareModel {
     var isSameTwice: Bool {
         guard source.origin == target.origin else { return false }
         if case .now = source.origin {
-            guard let one = profile(source.profileID), let other = profile(target.profileID), Self.place(one) == Self.place(other) else {
+            guard let one = profile(source.profileID), let other = profile(target.profileID), one.leadsToSamePlace(as: other) else {
                 return false
             }
         } else if source.profileID != target.profileID {
@@ -270,11 +267,6 @@ final class SchemaCompareModel {
         }
         guard let first = source.schema, let second = target.schema else { return true }
         return first == second
-    }
-
-    private static func place(_ profile: ConnectionProfile) -> [String?] {
-        let tunnel = profile.sshEnabled ? profile.sshHost?.lowercased() : nil
-        return [profile.driverID, profile.host?.lowercased(), profile.port.map(String.init), profile.database, profile.filePath, tunnel]
     }
 
     // MARK: Comparing

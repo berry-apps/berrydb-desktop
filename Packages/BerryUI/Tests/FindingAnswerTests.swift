@@ -248,7 +248,8 @@ struct FindingAnswerTests {
         }
 
         func pressReturnInTheList() async throws {
-            window.makeFirstResponder(try #require(views.first { $0 is NSTableView }))
+            let list = try #require(views.first { $0 is NSTableView })
+            window.makeFirstResponder(list)
             try await settle()
             try WorkspacePanes.press("\r", code: 36, in: window)
             try await settle()
@@ -460,7 +461,8 @@ struct FindingAnswerTests {
         try await screen.waitForTheKeyboard()
         #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
         model.answers.text = "It is replaced in May"
-        window.makeFirstResponder(try #require(screen.views.first { $0 is NSTableView }))
+        let list = try #require(screen.views.first { $0 is NSTableView })
+        window.makeFirstResponder(list)
         for search in ["bills", ""] {
             try await screen.settle()
             #expect(!(window.firstResponder is NSTextView) && model.answers.keyboard == .elsewhere, "\(search), \(screen.keyboard)")
@@ -468,8 +470,8 @@ struct FindingAnswerTests {
         }
         try await screen.settle()
         #expect(!(window.firstResponder is NSTextView), "\(screen.keyboard)")
-        let field = screen.views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == model.answers.text }
-        window.makeFirstResponder(try #require(field))
+        let field = try #require(screen.views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == model.answers.text })
+        window.makeFirstResponder(field)
         try await screen.settle()
         #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
     }
