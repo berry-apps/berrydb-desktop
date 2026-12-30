@@ -236,7 +236,7 @@ struct SQLServerRoutineReferencesTests {
         let procedure = self.procedure, rows = [row("t", ["updated"])]
         try await withStubIntrospector(script: { sql in
             if sql.contains("dm_sql_referenced_entities") { return .rows(rows) }
-            return sql.contains("OBJECT_ID('sys.numbered_procedures')") || (areThere && sql.contains("FROM sys.numbered_procedures"))
+            return sql.contains("SELECT OBJECT_ID(") || (areThere && sql.contains("FROM sys.numbered_procedures"))
                 ? .rows([[.int(7)]]) : nil
         }) { introspector in
             let uses = try await introspector.references(of: procedure)
