@@ -134,7 +134,7 @@ public enum FilterBuilder {
     private static func textMatch(
         _ ident: String, _ value: String, _ match: LikeMatch, dialect: any SQLDialect
     ) -> String {
-        if let pattern = dialect.likePattern(value, match: match) { return "\(ident) LIKE \(pattern)" }
+        if let pattern = dialect.likePattern(value, match: match) { return "\(ident) LIKE \(dialect.likeLiteral(pattern))" }
         let function = switch match {
         case .contains: "contains"
         case .prefix: "begins_with"

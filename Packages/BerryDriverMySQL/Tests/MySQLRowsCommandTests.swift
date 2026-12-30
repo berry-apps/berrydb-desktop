@@ -37,6 +37,8 @@ struct MySQLRowsCommandTests {
         (.double(1.5), [0x05, 0], [0, 0, 0, 0, 0, 0, 0xF8, 0x3F]),
         (.text(""), [0xFD, 0], [0]),
         (.text("é"), [0xFD, 0], [2, 0xC3, 0xA9]),
+        // Not as a date: the server would take one without a month for NULL.
+        (.text("2024-00-00"), [0xFD, 0], [10, 0x32, 0x30, 0x32, 0x34, 0x2D, 0x30, 0x30, 0x2D, 0x30, 0x30]),
     ]
 
     @Test(arguments: parameters.indices)

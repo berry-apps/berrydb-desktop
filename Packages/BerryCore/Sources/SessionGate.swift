@@ -86,6 +86,8 @@ public final class SessionGate: @unchecked Sendable {
     private var runs: [ObjectIdentifier: Hold] = [:]
     private var waiters: [Waiter] = []
     private var isClosed = false
+    /// Nothing enters any more, while the session may still be open.
+    private var refusesWork = false
     /// Why nothing enters for now; nil while the connection stands.
     private var suspension: DriverError?
     /// The turns that were taken on a connection that was lost and have not
@@ -109,8 +111,8 @@ public final class SessionGate: @unchecked Sendable {
     ///
     /// Throws `DriverError.cancelled` when the caller is cancelled or
     /// `stopWaiting()` is called before the turn comes, and
-    /// `DriverError.notConnected` once the session closes. The work must then
-    /// not be started.
+    /// `DriverError.notConnected` once the session closes or is about to. The
+    /// work must then not be started.
     ///
     /// `followsTransaction` says that the work may have been written for a
     /// transaction the user had open, so that it takes the refusal that
@@ -181,7 +183,7 @@ public final class SessionGate: @unchecked Sendable {
     /// Throws when the current task's work cannot be sent on the connection
     /// it was started for. Called with the lock held.
     private func checkConnection() throws {
-        if isClosed { throw DriverError.notConnected }
+        if refusesWork { throw DriverError.notConnected }
         // The rest of a scope or a run must not go to the new connection,
         // which has neither its transaction nor its settings.
         if Self.held.contains(where: { !$0.isTie && lost[ObjectIdentifier($0)] != nil }) {
@@ -229,8 +231,8 @@ public final class SessionGate: @unchecked Sendable {
     private func enqueue(_ waiter: Waiter) {
         lock.lock()
         // A cancellation that came before this has found no waiter to stop.
-        if isClosed || suspension != nil || Task.isCancelled {
-            let error = isClosed ? DriverError.notConnected : suspension ?? .cancelled
+        if refusesWork || suspension != nil || Task.isCancelled {
+            let error = refusesWork ? DriverError.notConnected : suspension ?? .cancelled
             lock.unlock()
             waiter.continuation.resume(throwing: error)
             return
@@ -353,10 +355,19 @@ public final class SessionGate: @unchecked Sendable {
 
     private func hasLost(_ hold: Hold) -> Bool { lock.withLock { lost[ObjectIdentifier(hold)] != nil } }
 
-    /// Ends every wait, and every later one, since the connection is going.
+    /// Ends every wait, and every later one, for a session that is about to
+    /// close. What reads beside its connection can still end in order:
+    /// `requireOpen()` and `untilClosed()` hold until `close()`.
+    public func refuseWork() {
+        lock.withLock { refusesWork = true }
+        failWaiting(with: .notConnected)
+    }
+
+    /// As `refuseWork()`, since the connection is going, and ends what reads
+    /// beside it.
     public func close() {
         lock.withLock { isClosed = true }
-        failWaiting(with: .notConnected)
+        refuseWork()
         let ending = lock.withLock {
             defer { observers = [:] }
             return Array(observers.values)

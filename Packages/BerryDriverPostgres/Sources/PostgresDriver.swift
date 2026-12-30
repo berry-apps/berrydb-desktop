@@ -88,7 +88,7 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         stringLiteral(s)
     }
 
-    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+    public func likePattern(_ value: String, match: LikeMatch) -> LikePattern? {
         likePatternWithEscapeClause(value, match: match)
     }
 

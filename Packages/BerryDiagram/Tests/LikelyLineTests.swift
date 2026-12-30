@@ -35,6 +35,18 @@ struct LikelyLineTests {
         #expect(row.symbol == nil)
     }
 
+    /// The sign is on the one line that it is about, also where that line runs
+    /// with another and where it is drawn alone.
+    @Test func aConfirmedLineIsDashedAndHasASign() throws {
+        var model = Self.model
+        model.guesses[0].evidence?.isConfirmed = true
+        let scene = try self.scene(model), dashed = try #require(scene.trunks.first { $0.isDashed })
+        #expect(dashed.marks.isEmpty && dashed.strikes.isEmpty && dashed.confirmations.count == 1)
+        #expect(scene.links[model.guesses[0].id]?.line?.confirmations == dashed.confirmations)
+        #expect(scene.links[model.guesses[1].id]?.line?.confirmations == [])
+        #expect(try self.scene(Self.model).trunks.allSatisfy { $0.confirmations.isEmpty })
+    }
+
     @Test func withoutGuessesTheDiagramIsAsBefore() throws {
         var plain = Self.model
         plain.guesses = []
@@ -70,6 +82,69 @@ struct LikelyLineTests {
         let dbml = DBMLWriter.text(of: Self.model, detail: .keys).text
         #expect(dbml.contains(#"// Likely, and not declared as a foreign key: "archive"."customer_id" refers to "customers"."id"."#))
         #expect(dbml.split(separator: "\n").count { $0.hasPrefix("Ref") } == 1)
+    }
+
+    /// A person who confirms a relationship does not make a rule of the
+    /// database, and whoever reads the file must not take it for one.
+    @Test(arguments: [DiagramDetail.names, .keys, .all]) func aConfirmedLineIsNoForeignKeyInAFile(_ detail: DiagramDetail) {
+        var model = DiagramSample("confirmed", [
+            SampleTable("shops", ["region*", "number*"]), SampleTable("customers", ["id*"]),
+            SampleTable("orders", ["id*", "customer_id", "shop_region", "shop_number"]),
+        ]).model
+        func confirmed(_ parent: String, _ pairs: [ForeignKeyConstraint.Pair]) -> DiagramRelationship {
+            let key = ForeignKeyConstraint(
+                source: TableRef(name: "orders"), target: TableRef(name: parent), ordinal: 0, pairs: pairs, isEnforced: nil, isValidated: nil
+            )
+            return DiagramRelationship(undeclared: key, evidence: DiagramEvidence(matchesName: true, isConfirmed: true))
+        }
+        model.guesses = [
+            confirmed("customers", [.init(column: "customer_id", referencedColumn: "id")]),
+            confirmed("shops", [
+                .init(column: "shop_region", referencedColumn: "region"), .init(column: "shop_number", referencedColumn: "number"),
+            ]),
+        ]
+        func lines(_ text: String) -> [Substring] { text.split(separator: "\n") }
+
+        let mermaid = MermaidWriter.text(of: model, detail: detail).text
+        #expect(mermaid.contains(#"customers |o..o{ orders : "customer_id (confirmed by a person, no foreign key)""#))
+        #expect(mermaid.contains(#"shops |o..o{ orders : "(shop_region, shop_number) (confirmed by a person, no foreign key)""#))
+        #expect(lines(mermaid).filter { $0.contains(" : ") && $0.contains("--") }.isEmpty && !mermaid.contains(" FK"))
+
+        let dbml = DBMLWriter.text(of: model, detail: detail).text
+        #expect(lines(dbml).filter { $0.hasPrefix("Ref") || $0.contains("ref:") }.isEmpty)
+        #expect(lines(dbml).count { $0.hasPrefix("// Confirmed by a person, and not declared as a foreign key: ") } == 2)
+
+        let plain = PlainTextWriter.text(of: model, detail: detail).text
+        #expect(plain.contains("  confirmed by a person, not declared as a foreign key: customer_id refers to customers (id)\n"))
+        #expect(!plain.contains("referred to by"))
+        for text in [mermaid, dbml, plain] { #expect(!text.contains("likely") && !text.contains("Likely"), "\(text)") }
+    }
+
+    /// What a person said is not dropped in silence because a table is not
+    /// there. A guess of the app is.
+    @Test func aConfirmedLineToATableThatIsNotThereIsSaid() {
+        var model = DiagramSample("absent", [SampleTable("orders", ["id*", "customer_id"])]).model
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: TableRef(name: "customers"), ordinal: 0,
+            pairs: [.init(column: "customer_id", referencedColumn: "id")], isEnforced: nil, isValidated: nil
+        )
+        func texts(isConfirmed: Bool) -> [WrittenDiagram] {
+            model.guesses = [DiagramRelationship(undeclared: key, evidence: DiagramEvidence(matchesName: true, isConfirmed: isConfirmed))]
+            return [MermaidWriter.text(of: model, detail: .keys), DBMLWriter.text(of: model, detail: .keys)]
+        }
+        let confirmed = texts(isConfirmed: true)
+        #expect(confirmed[0].text.contains(
+            #"%% "orders.customer_id" refers to "customers", which is not on this diagram (confirmed by a person, no foreign key)"#
+        ))
+        #expect(confirmed[1].text.contains(
+            #"// Confirmed by a person, and not declared as a foreign key: "orders"."customer_id" refers to "customers"."id", which is not in this file."#
+        ))
+        for text in confirmed {
+            #expect(text.losses.first { $0.kind == .parentNotOnDiagram }?.subjects == ["orders.customer_id"])
+        }
+        for text in texts(isConfirmed: false) {
+            #expect(!text.text.contains("refers to") && !text.losses.contains { $0.kind == .parentNotOnDiagram })
+        }
     }
 
     @Test func pathsAndJoinsFollowKeysOnly() throws {

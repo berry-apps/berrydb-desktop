@@ -478,9 +478,16 @@ public actor ConnectionManager {
         }
     }
 
+    /// The readings of its tables end first. Their last look at the catalog
+    /// needs the open session, and tells whether what was read is still "at
+    /// least" what the table has.
     private static func close(_ session: Session) async {
+        session.gate.refuseWork()
+        await BoundedReader.stopAll(of: session)
         session.gate.close()
+        async let reading: Void = PlanConnections.reading.close(sessionID: session.id)
         await session.connection.close()
+        await reading
         await session.tunnel?.close()
     }
 }

@@ -361,7 +361,7 @@ extension DiagramServer {
     }
 
     /// The history of a connection, for a tab. Nil for one without a log.
-    static func joinReader(_ joins: [DiagramJoin: Int]?) -> DiagramJoinReader? {
+    static func joinReader(_ joins: [Set<DiagramJoin>: [Int]]?) -> DiagramJoinReader? {
         guard let joins else { return nil }
         return { joins }
     }

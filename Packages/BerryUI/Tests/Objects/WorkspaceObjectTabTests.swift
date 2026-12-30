@@ -39,8 +39,7 @@ struct WorkspaceObjectTabTests {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let vm = try WorkspaceViewModel(storePath: ":memory:")
             let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: hangLimit, readLimit: .seconds(600)
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: hangLimit, readLimit: .seconds(600)
             )
             vm.objectConnections = connections
             vm.session = fixture.session
@@ -58,17 +57,6 @@ struct WorkspaceObjectTabTests {
 
     private func run(_ sql: String, in fixture: SQLiteGridFixture) async throws {
         for try await _ in fixture.session.connection.execute(sql) {}
-    }
-
-    /// A SQLite connection answers nothing while it scans.
-    private func waitForScan(on connection: any DriverConnection, _ location: SourceLocation = #_sourceLocation) async {
-        let deadline = ContinuousClock.now + hangLimit
-        var isScanning = false
-        while !isScanning, ContinuousClock.now < deadline {
-            let answer = try? await within(.milliseconds(200)) { await connection.ping() }
-            isScanning = answer == nil
-        }
-        #expect(isScanning, sourceLocation: location)
     }
 
     private func listed(_ name: String, in vm: WorkspaceViewModel) throws -> SchemaObject {
@@ -92,9 +80,6 @@ struct WorkspaceObjectTabTests {
             #expect(state.detail.value?.columns.map(\.name) == ["id", "name"])
             // The connection of the fixture is the only one to its database.
             #expect(state.uncounted == .onlyWhenAsked)
-            state.countRows()
-            await state.waitUntilRead()
-            #expect(state.stats.value?.estimatedRowCount == 2)
             #expect(state.keys.value?.outgoing.isEmpty == true)
             #expect(state.keys.value?.incoming.map(\.source.name) == ["orders"])
 
@@ -112,70 +97,6 @@ struct WorkspaceObjectTabTests {
     /// not end during a test.
     private static let endless =
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000000) SELECT i FROM n"
-
-    /// The person's statements and the rest of the
-    /// tab must have their answers meanwhile.
-    @Test func aLongCountHoldsUpNothing() async throws {
-        try await withSideConnections { vm, fixture in
-            try await fixture.behindTheGrid("CREATE VIEW endless AS " + Self.endless)
-            let session = try #require(vm.session)
-            let connections = vm.objectConnections
-            let count = Task { try await connections.count(TableRef(name: "endless"), for: session, isAsked: true) }
-
-            let ref = TableRef(name: "customers")
-            let detail = try await within { try await connections.read(for: session, in: nil) { try await $0.tableDetail(ref) } }
-            #expect(detail.columns.count == 2)
-            let rows = try await within {
-                var rows: [[BerryValue]] = []
-                for try await event in session.connection.execute("SELECT count(*) FROM customers") {
-                    if case .rows(let batch) = event { rows += batch }
-                }
-                return rows
-            }
-            #expect(rows == [[.int(2)]])
-            // Nor does the short count of another table wait for it.
-            let counting = try await connections.counts.connection(for: session)
-            await waitForScan(on: counting)
-            let short = try await within { try await connections.count(ref, for: session, isAsked: false) }
-            #expect(short.estimatedRowCount == 2)
-
-            // Stopped, it lets go of the file: a change that needs it alone
-            // goes through.
-            count.cancel()
-            await #expect(throws: (any Error).self) { _ = try await count.value }
-            try await within { for try await _ in session.connection.execute("VACUUM") {} }
-        }
-    }
-
-    /// While the tab waits for a transaction, a count that somebody asks for
-    /// runs on the connection of that one. Stopped, it must let go of it.
-    @Test func aCountInATransactionCanBeStopped() async throws {
-        try await withSideConnections { vm, fixture in
-            vm.showObject(try listed("customers", in: vm), at: .overview)
-            let state = try shown(vm)
-            await state.waitUntilRead()
-
-            vm.transaction.autoCommit = false
-            #expect(await vm.transaction.beginIfNeeded(session: fixture.session))
-            for sql in ["DROP TABLE customers", "CREATE VIEW customers AS " + Self.endless] { try await run(sql, in: fixture) }
-            state.schemaWasListed(.listed)
-            #expect(state.waiting == .changed)
-            #expect(state.countHoldsUpStatements)
-
-            let session = fixture.session, controller = vm.transaction
-            // Whatever goes wrong, the connection can be closed.
-            defer { session.connection.cancelCurrentQuery() }
-            state.countRows()
-            await waitForScan(on: session.connection)
-            #expect(state.isCounting)
-            state.stopCounting()
-            #expect(state.uncounted == .stopped)
-
-            // Would wait for the end of the scan.
-            let isCommitted = try await within { await controller.commit(session: session) }
-            #expect(isCommitted)
-        }
-    }
 
     /// On the only connection the tab waits behind a statement. The window
     /// says so and can end the wait, which must not begin another one.
@@ -204,13 +125,12 @@ struct WorkspaceObjectTabTests {
     @Test func aLongCountThatNobodyAskedForEnds() async throws {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1), readLimit: .seconds(600)
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(1), readLimit: .seconds(600)
             )
             try await fixture.behindTheGrid("CREATE VIEW endless AS " + Self.endless)
             let session = fixture.session
             await #expect(throws: ObjectReader.Refusal.countTookTooLong) {
-                _ = try await within { try await connections.count(TableRef(name: "endless"), for: session, isAsked: false) }
+                _ = try await within { try await connections.count(TableRef(name: "endless"), for: session) }
             }
             await connections.closeAll()
         }
@@ -229,12 +149,11 @@ struct WorkspaceObjectTabTests {
             // each try has another one.
             for limit in 1...60 where number == nil {
                 let connections = ObjectConnections(
-                    reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                    counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(limit), readLimit: .seconds(600)
+                    reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .milliseconds(limit), readLimit: .seconds(600)
                 )
                 let (passed, report) = AsyncStream<Int64>.makeStream()
                 let stats = try? await RowCounting.$report.withValue({ if !$1 { report.yield($0) } }) {
-                    try await connections.count(TableRef(name: "big"), for: session, isAsked: false)
+                    try await connections.count(TableRef(name: "big"), for: session)
                 }
                 if stats == nil { number = try? await within(.milliseconds(200)) { await passed.first { _ in true } } }
                 await connections.closeAll()
@@ -258,14 +177,9 @@ struct WorkspaceObjectTabTests {
             let connections = vm.objectConnections, session = fixture.session
             let reader = makeReader(connections, fixture), ref = TableRef(name: "customers")
             _ = try await reader.detail(ref, .apart)
-            _ = try await reader.stats(ref, .apart, true)
-
-            for side in [connections.reads, connections.counts] {
-                let connection = try await side.connection(for: session)
-                await connection.close()
-            }
+            try await connections.reads.connection(for: session).close()
             #expect(try await reader.detail(ref, .apart).columns.count == 2)
-            #expect(try await reader.stats(ref, .apart, true).estimatedRowCount == 2)
+            #expect(try await reader.stats(ref, .apart).estimatedRowCount == 2)
         }
     }
 
@@ -274,8 +188,7 @@ struct WorkspaceObjectTabTests {
     @Test func anIdleConnectionIsAskedWhetherItStillAnswers() async throws {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), checkAfter: .zero, checkLimit: .seconds(600),
+                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }), checkAfter: .zero, checkLimit: .seconds(600),
                 readLimit: .seconds(600)
             )
             let session = fixture.session
@@ -297,17 +210,13 @@ struct WorkspaceObjectTabTests {
     @Test func aRefusedConnectionLeavesTheOnlyOne() async throws {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             // Without a driver no connection can be opened.
-            let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in nil }), counts: MetadataConnections(driverType: { _ in nil }),
-                readLimit: .seconds(600)
-            )
+            let connections = ObjectConnections(reads: MetadataConnections(driverType: { _ in nil }), readLimit: .seconds(600))
             let ref = TableRef(name: "customers")
             let canRead = try await connections.canRead(fixture.session)
             #expect(!canRead)
             let free = makeReader(connections, fixture)
             #expect(try await free.detail(ref, .apart).columns.count == 2)
-            await #expect(throws: ObjectReader.Refusal.countsOnlyWhenAsked) { _ = try await free.stats(ref, .apart, false) }
-            #expect(try await free.stats(ref, .apart, true).estimatedRowCount == 2)
+            await #expect(throws: ObjectReader.Refusal.countsOnlyWhenAsked) { _ = try await free.stats(ref, .apart) }
 
             let busy = makeReader(connections, fixture, isTransactionOpen: true)
             await #expect(throws: ObjectReader.Refusal.transactionIsOpen) { _ = try await busy.detail(ref, .apart) }
@@ -339,9 +248,7 @@ struct WorkspaceObjectTabTests {
                 guard isUp.withLock({ $0 }) else { return nil }
                 return SQLiteDriver.self
             }
-            let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: driver), counts: MetadataConnections(driverType: driver), readLimit: .seconds(600)
-            )
+            let connections = ObjectConnections(reads: MetadataConnections(driverType: driver), readLimit: .seconds(600))
             let beforeTheReturn = try await connections.canRead(fixture.session)
             isUp.withLock { $0 = true }
             let stillRefused = try await connections.canRead(fixture.session)

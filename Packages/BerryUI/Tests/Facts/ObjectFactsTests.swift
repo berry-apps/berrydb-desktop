@@ -66,11 +66,26 @@ struct ObjectFactsTests {
 
     @Test(arguments: [
         (Evidence.Source.catalog, "read from the catalog of the server."), (.counters(since: nil), "from the counters of the server."),
-        (.names, "concluded from names and types."),
+        (.names, "concluded from names and types."), (.unknown, "from a source that this version of the app does not know."),
     ])
     func aNumberSaysWhereItComesFrom(source: Evidence.Source, basis: String) async {
         let stats = TableStats(
             estimatedRowCount: 12, sizeBytes: nil, engine: nil, comment: nil, rowEvidence: Evidence(count: .estimate, source: source)
+        )
+        let tab = await state(of: ObjectSamples.object(), at: .overview, definition: "", stats: stats)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("Rows: 12, \(basis)"), "\(said)")
+    }
+
+    @Test(arguments: [
+        (Evidence.Count.exact, Evidence.Source.query, "counted."), (.estimate, .query, "an estimate of the database."),
+        (.sample, .query, "worked out from a sample of the rows."), (.sample, .unknown, "worked out from a sample of the rows."),
+        (.atLeast, .query, "from a count that ended early, so there can be more."),
+        (.atLeast, .unknown, "from a count that ended early, so there can be more."),
+    ])
+    func aNumberSaysWhatItIsWorth(count: Evidence.Count, source: Evidence.Source, basis: String) async {
+        let stats = TableStats(
+            estimatedRowCount: 12, sizeBytes: nil, engine: nil, comment: nil, rowEvidence: Evidence(count: count, source: source)
         )
         let tab = await state(of: ObjectSamples.object(), at: .overview, definition: "", stats: stats)
         let said = text(TabFacts(tab, everything))

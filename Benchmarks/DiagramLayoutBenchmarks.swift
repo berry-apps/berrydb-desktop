@@ -9,8 +9,9 @@ import Testing
 // runs even when the time limit has passed. Also two schemas whose time would
 // grow with the cube of the keys if each key were compared with every pair of
 // others: many keys that share a column, and many that no server enforces.
-// Opt-in like the rest of this
-// target. The budgets are for a release build; a debug build only reports.
+// Likely relationships are looked for in 500 tables and in 20,000. Opt-in like
+// the rest of this target. The budgets are for a release build; a debug build
+// only reports.
 
 private let benchEnabled = ProcessInfo.processInfo.environment["BERRYDB_BENCH"] != nil
 
@@ -109,6 +110,46 @@ private func modelOfWarehouse(tables: Int) -> DiagramModel {
     )
 }
 
+/// Schemas in which looking for likely relationships would take a time that
+/// grows with the square of the tables, if each table were compared with each
+/// key of the same names.
+enum LargeSchema: String, CaseIterable, Sendable {
+    /// Half of the tables have the same key, and the others have its columns.
+    case oneKey = "one key"
+    /// All tables have a tenant in their key, and refer to each other by it.
+    case tenants
+    /// Each schema has the table that a column names, and the tables with that
+    /// column do not have the rest of its key.
+    case manySchemas = "1000 schemas"
+
+    func model(tables: Int) -> DiagramModel {
+        func table(_ name: String, key: [String], _ columns: [String], schema: String? = nil) -> TableDetail {
+            let others = columns + ["name", "note", "state", "created_at", "updated_at", "created_by"]
+            return TableDetail(
+                ref: TableRef(database: schema, name: name),
+                columns: (key + others).enumerated().map { place, name in
+                    ColumnInfo(name: name, declaredType: "INTEGER", isNullable: false, defaultValue: nil, isPrimaryKey: place < key.count)
+                },
+                indexes: [], foreignKeys: []
+            )
+        }
+        let details = (0..<tables).map { index -> TableDetail in
+            switch self {
+            case .oneKey:
+                let columns = ["tenant_id", "recid"]
+                return index % 2 == 0 ? table("part\(index)", key: columns, []) : table("part\(index)", key: ["id"], columns)
+            case .tenants: return table("part\(index)", key: ["tenant_id", "id"], ["part\(index / 2)_id", "part\(index / 3)_id"])
+            case .manySchemas:
+                let schema = "s\(index % 1000)"
+                return index < 1000
+                    ? table("customers", key: ["region", "id"], [], schema: schema)
+                    : table("part\(index / 1000)", key: ["id"], ["customer_id", "billing_customer_id"], schema: schema)
+            }
+        }
+        return DiagramModel(details: details, constraints: [])
+    }
+}
+
 /// The median of ten runs.
 private func medianTime(of work: () throws -> Void) rethrows -> Duration {
     let clock = ContinuousClock()
@@ -159,6 +200,13 @@ struct DiagramLayoutBenchmarks {
         schema.relationships = []
         #expect(try LikelyRelationships.find(in: schema).count > 600)
         report("likely relationships n=500", try medianTime { _ = try LikelyRelationships.find(in: schema) }, budget: .milliseconds(100))
+    }
+
+    @Test(arguments: LargeSchema.allCases)
+    func likelyRelationshipsOfALargeSchema(_ schema: LargeSchema) throws {
+        let model = schema.model(tables: 20_000)
+        let time = try medianTime { _ = try LikelyRelationships.find(in: model) }
+        report("likely relationships n=20000, \(schema.rawValue)", time, budget: .seconds(2))
     }
 
     /// What is done when one table was moved, up to the drawing.

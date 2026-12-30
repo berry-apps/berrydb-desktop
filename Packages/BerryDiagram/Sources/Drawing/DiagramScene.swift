@@ -132,8 +132,10 @@ public struct DiagramScene: Sendable, Equatable {
         let marks: [Mark]
         /// Where the line of a key that is not enforced is struck through.
         let strikes: [CGPoint]
-        /// The line of a relationship that is only likely.
+        /// The line of a relationship that no foreign key declares.
         var isDashed = false
+        /// Where a dashed line has the sign that a person confirmed it.
+        var confirmations: [CGPoint] = []
     }
 
     /// One foreign key with all that belongs to it.

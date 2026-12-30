@@ -137,9 +137,9 @@
 /* Why something is not known */
 "Not counted, because other statements of this connection would have to wait" = "Chưa đếm, vì các câu lệnh khác của kết nối này sẽ phải chờ";
 "Not counted, because the server would read the whole table" = "Chưa đếm, vì máy chủ sẽ phải đọc toàn bộ bảng";
-"Counted up to here, then stopped after a second" = "Đã đếm tới đây rồi dừng sau một giây";
+"Counted up to here, then stopped because it took too long" = "Đã đếm tới đây rồi dừng vì mất quá lâu";
 "Counted up to here, then stopped" = "Đã đếm tới đây rồi dừng";
-"Not counted, because it takes more than a second" = "Chưa đếm, vì việc đếm mất hơn một giây";
+"Not counted, because it took too long" = "Chưa đếm, vì việc đếm mất quá lâu";
 "The count was stopped" = "Đã dừng đếm";
 "Not counted, because that would run the view" = "Chưa đếm, vì đếm sẽ phải chạy view";
 "A view holds no rows of its own" = "View không tự chứa dòng nào";
@@ -152,6 +152,15 @@
 "This server keeps no count of how often an index is used." = "Máy chủ này không lưu số lần dùng index.";
 "This server keeps no count of how often an index is used: %@." = "Máy chủ này không lưu số lần dùng index: %@.";
 "This kind of database does not record this" = "Loại cơ sở dữ liệu này không lưu thông tin này";
+"The server stopped the statement" = "Máy chủ đã dừng câu lệnh";
+"Counted up to here, then the server stopped the statement" = "Đã đếm tới đây thì máy chủ dừng câu lệnh";
+"The connection to the server was lost" = "Mất kết nối tới máy chủ";
+"Counted up to here, then the connection was lost" = "Đã đếm tới đây thì mất kết nối";
+"The two columns compare text by different rules, so they were not compared" = "Hai cột so sánh văn bản theo quy tắc khác nhau nên chưa được so với nhau";
+"The server reported error %@" = "Máy chủ báo lỗi %@";
+"Counted up to here, then the server reported error %@" = "Đã đếm tới đây thì máy chủ báo lỗi %@";
+"The server reported an error" = "Máy chủ báo lỗi";
+"Counted up to here, then the server reported an error" = "Đã đếm tới đây thì máy chủ báo lỗi";
 "BerryDB found no right to the whole database for this login, so it asks for tables one by one, at most %lld in one reading." = "BerryDB không thấy tài khoản đăng nhập này có quyền trên cả cơ sở dữ liệu, nên hỏi từng bảng, tối đa %lld bảng trong một lần đọc.";
 "The reason is not known to this version of BerryDB" = "Phiên bản BerryDB này không biết lý do";
 "Not checked." = "Chưa kiểm tra.";
@@ -169,3 +178,30 @@
 "%lld other checks do not apply to this kind of database." = "%lld phép kiểm tra khác không áp dụng cho loại cơ sở dữ liệu này.";
 "Still being checked: %@" = "Đang kiểm tra: %@";
 "Covers only these schemas: %@." = "Chỉ gồm các schema: %@.";
+
+/* A relationship that was checked against the rows */
+"There are no rows, so nothing was compared." = "Không có dòng nào nên chưa có gì để so sánh.";
+"No row was read, so nothing was compared." = "Chưa đọc được dòng nào nên chưa có gì để so sánh.";
+"Rows with a value in the column: none of the %@ that were read, so nothing was compared." = "Số dòng có giá trị ở cột này: không có dòng nào trong %@ dòng đã đọc, nên chưa có gì để so sánh.";
+"Rows with a value in every column of the key: none of the %@ that were read, so nothing was compared." = "Số dòng có giá trị ở mọi cột của khóa: không có dòng nào trong %@ dòng đã đọc, nên chưa có gì để so sánh.";
+"Rows without a match in %@: %@ of %@." = "Số dòng không có dòng tương ứng trong %1$@: %2$@ trên %3$@.";
+"Rows without a match in %@: none in the %@ rows that were read." = "Số dòng không có dòng tương ứng trong %1$@: không thấy dòng nào trong %2$@ dòng đã đọc.";
+"Rows without a match in %@: %@ of the %@ that were read." = "Số dòng không có dòng tương ứng trong %1$@: %2$@ trên %3$@ dòng đã đọc.";
+"Rows without a match in %@: at least %@, found in the %@ rows that were read." = "Số dòng không có dòng tương ứng trong %1$@: ít nhất %2$@, tìm thấy trong %3$@ dòng đã đọc.";
+"The other rows were not read." = "Các dòng còn lại chưa được đọc.";
+"A match can be by chance, so this alone does not show that the one refers to the other." = "Giá trị có thể khớp do ngẫu nhiên, nên chỉ riêng điều này chưa cho thấy hai bên có quan hệ.";
+"It is not known how many rows have no match in %@." = "Chưa biết có bao nhiêu dòng không có dòng tương ứng trong %@.";
+"Rows without a value in the column: %@. They refer to nothing." = "Số dòng không có giá trị ở cột này: %@. Các dòng này không trỏ tới đâu.";
+"Rows without a value in a column of the key: %@. They refer to nothing." = "Số dòng thiếu giá trị ở ít nhất một cột của khóa: %@. Các dòng này không trỏ tới đâu.";
+"Rows without a value in a column of the key: at least %@. They refer to nothing." = "Số dòng thiếu giá trị ở ít nhất một cột của khóa: từ %@ trở lên. Các dòng này không trỏ tới đâu.";
+"These can be all rows that were read, and then nothing was compared." = "Đó có thể là mọi dòng đã đọc, và khi đó chưa có gì được so sánh.";
+"Only rows with a value in every column of the key were compared." = "Chỉ so sánh các dòng có giá trị ở mọi cột của khóa.";
+"Only rows with a value in the column were compared." = "Chỉ so sánh các dòng có giá trị ở cột này.";
+"Different values in the rows that were read: %@. So few numbers can match many keys by chance." = "Số giá trị khác nhau trong các dòng đã đọc: %@. Ít giá trị như vậy có thể khớp với nhiều khóa do ngẫu nhiên.";
+"The longest value that was read has %@ characters, and the key takes at most %@." = "Giá trị dài nhất đã đọc có %1$@ ký tự, còn khóa chỉ nhận tối đa %2$@.";
+"It was not read whether a foreign key declares it." = "Chưa đọc được thông tin có khóa ngoại nào khai báo quan hệ này hay không.";
+"No foreign key declares it." = "Không có khóa ngoại nào khai báo quan hệ này.";
+"A foreign key declares it, and the server enforces it." = "Có khóa ngoại khai báo quan hệ này và máy chủ đang áp dụng.";
+"A foreign key declares it, but the server does not enforce it." = "Có khóa ngoại khai báo quan hệ này nhưng máy chủ không áp dụng.";
+"A foreign key declares it, but the server has not checked every row." = "Có khóa ngoại khai báo quan hệ này nhưng máy chủ chưa kiểm tra hết các dòng.";
+"A foreign key declares it. The database does not say whether every row was checked." = "Có khóa ngoại khai báo quan hệ này. Cơ sở dữ liệu không cho biết mọi dòng đã được kiểm tra hay chưa.";

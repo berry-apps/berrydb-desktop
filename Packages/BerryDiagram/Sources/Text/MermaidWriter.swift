@@ -60,8 +60,12 @@ public enum MermaidWriter {
         // A dotted line can also be that of a key in other diagrams, so the
         // label says what it is.
         for guess in content.guesses {
-            guard let parent = guess.parent else { continue }
-            let label = MermaidText.quoted(TextContent.list(guess.constraint.pairs.map(\.column)) + " (likely, no foreign key)")
+            let standing = " (\(guess.standing), no foreign key)"
+            guard let parent = guess.parent else {
+                if guess.isConfirmed { lines.append("    %% " + unplaced(guess, in: content) + standing) }
+                continue
+            }
+            let label = MermaidText.quoted(TextContent.list(guess.constraint.pairs.map(\.column)) + standing)
             lines.append("    \(names[parent]) |o..o{ \(names[guess.child]) : \(label)")
         }
 

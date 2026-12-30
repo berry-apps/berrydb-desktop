@@ -12,6 +12,21 @@ import Foundation
 import SwiftUI
 import Testing
 
+/// The body of an `@inlinable` function takes nothing that is less than
+/// public, so this compiles only while each part that it uses is public.
+@MainActor
+@inlinable
+public func countedTables(of workspace: WorkspaceViewModel) throws -> [TableRef: [Measurements.Kept]]? {
+    try workspace.measurements(in: nil)?.all()
+}
+
+@MainActor
+@inlinable
+public func explained(_ evidence: Evidence, rows: Int64, took: Duration) -> (mark: EvidenceButton, words: [String]) {
+    let count = ReadingText.rows(rows)
+    return (EvidenceButton(evidence: evidence, text: count), [count, ReadingText.duration(took), EvidenceText.summary(of: evidence)])
+}
+
 /// What a module that adds a screen works with. `BerryUI` is imported without
 /// `@testable`, so this compiles only while all of it is public.
 @MainActor
@@ -168,6 +183,27 @@ struct WorkspaceScreenModuleTests {
         func author() async -> String? { await workspace.annotationAuthor() }
     }
 
+    /// The numbers that were counted before, of every table at once.
+    @Test func aScreenShowsWhatWasCounted() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = try WorkspaceViewModel(storePath: ":memory:")
+        #expect(try countedTables(of: workspace) == nil, "without a connection")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
+        workspace.save(profile: profile, secrets: ConnectionSecrets())
+        await workspace.connect(profile: profile)
+        defer { workspace.disconnect() }
+        #expect(try countedTables(of: workspace)?.isEmpty == true)
+        let orders = TableRef(name: "orders"), measurements = try #require(workspace.measurements(in: nil))
+        let evidence = Evidence(count: .exact, source: .query, readAt: Date(timeIntervalSince1970: 60), rowsRead: 7)
+        let rows = ReadingResult.Number(measure: .rows, value: 7, evidence: evidence)
+        let result = ReadingResult(numbers: [rows], rowsRead: 7, isOver: true)
+        try measurements.keep(result, of: TableReading(table: orders, measures: [.rows]), columns: [])
+        #expect(try countedTables(of: workspace)?[orders]?.map(\.number) == [rows])
+    }
+
     @Test func aScreenReviewsComments() async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).sqlite")
@@ -244,5 +280,27 @@ struct WorkspaceScreenModuleTests {
         #expect(WorkbookText.maxColumns == 16_384 && WorkbookText.maxCellLength == 32_767)
         let namespaces = [WorkbookText.mainNamespace, WorkbookText.packageNamespace, WorkbookText.relationshipNamespace]
         #expect(namespaces.allSatisfy { $0.hasPrefix("http://schemas.openxmlformats.org/") })
+    }
+
+    /// A number is explained in one way on each screen.
+    @Test func aScreenSaysHowANumberIsKnown() {
+        let evidence = Evidence(count: .exact, source: .query, readAt: Date(timeIntervalSince1970: 60), rowsRead: 1)
+        let one = explained(evidence, rows: 1, took: .seconds(90))
+        _ = one.mark.body
+        #expect(one.words[0] == "1 row" && one.words[1].contains("30") && one.words[2] == "Every row was counted.")
+        #expect(explained(evidence, rows: 12, took: .seconds(5)).words[0] == "12 rows")
+        _ = EvidenceButton(evidence: evidence, text: "1 row", spoken: "The rows of orders")
+    }
+
+    /// A reading of a table looks the same on each screen.
+    @Test func aScreenReadsATableWithTheSamePanel() throws {
+        let workspace = try WorkspaceViewModel(storePath: ":memory:")
+        let model = ReadingModel(TableReading(table: TableRef(name: "orders"), measures: [.rows]), in: workspace)
+        _ = ReadingPanel(model, onClose: {}) { result in Text(verbatim: "\(result.rowsRead)") }
+        // Nothing is read, and without a connection nothing can be.
+        #expect(model.cost == nil && model.result == nil && model.way == nil)
+        #expect(!model.isRunning && !model.canStart && !model.canGoOn && !model.canPause)
+        for act in [model.start, model.goOn, model.pause, model.stop, model.close] { act() }
+        #expect(ListRow(list: "values", place: 1) == ListRow(list: "values", place: 1))
     }
 }

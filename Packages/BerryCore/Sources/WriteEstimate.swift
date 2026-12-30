@@ -38,7 +38,7 @@ public struct RowImportEstimate: Equatable, Sendable {
 
     /// What an import that replaces the table's rows takes away.
     public struct Removal: Equatable, Sendable {
-        /// Nil when they could not be counted.
+        /// Nil when they were not counted.
         public let rowCount: Int?
         /// The other tables that change with it, nil when the foreign keys
         /// could not be read.

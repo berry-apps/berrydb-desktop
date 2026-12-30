@@ -210,6 +210,24 @@ struct PlanConnectionsTests {
         await pool.closeAll()
     }
 
+    /// It is not checked again before the lease, and still by the lease.
+    @Test func aConnectionThatWasLostSinceItsLastAnswerIsReplacedByTheLease() async throws {
+        let time = ManualTime()
+        let opened = PlanScript(connections: [SwitchedPlanConnection(), SwitchedPlanConnection()])
+        let session = await opened.session(.sqlserver)
+        let pool = PlanConnections(purpose: .reading, now: { time.now }, driverType: { _ in PlanScriptedDriver.self })
+        try await pool.prepare(for: session)
+        await opened.connections[0].close()
+
+        try await pool.prepare(for: session)
+        #expect(opened.configs.count == 1)
+
+        let used = try await pool.withLease(for: session) { ($0 as? SwitchedPlanConnection)?.id }
+        #expect(used == opened.connections[1].id)
+        #expect(opened.configs.count == 2)
+        await pool.closeAll()
+    }
+
     // MARK: Opening and closing
 
     /// The login is made while the user still looks at the new connection.

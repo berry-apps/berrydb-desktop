@@ -1,5 +1,6 @@
 import BerryDiagram
 import BerryDriverKit
+import BerryGraph
 import SwiftUI
 
 /// A diagram with what the workspace does for the tables on it.
@@ -27,6 +28,7 @@ struct WorkspaceDiagramTab: View {
         }
         .sheet(item: Binding { state.schemaForm } set: { state.schemaForm = $0 }) { SchemaFormSheet(form: $0) }
         .sheet(item: Binding { state.schemaReview } set: { state.schemaReview = $0 }) { ReviewChangesSheet(model: $0) }
+        .task(id: Decisions(tab: shown.tab, revision: viewModel.annotationsRevision)) { state.decideAgain() }
         .task(id: shown) {
             // A designer changes it with every letter.
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -42,6 +44,11 @@ struct WorkspaceDiagramTab: View {
         case .openDiagram: viewModel.openDiagram(of: table)
         case .showDDL: viewModel.showObject(table, at: .definition)
         }
+    }
+
+    private struct Decisions: Equatable {
+        let tab: ObjectIdentifier
+        let revision: Int
     }
 
     /// Two diagrams of one pane are shown by the same view.
@@ -70,6 +77,7 @@ struct DiagramTabView: View {
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
     @State private var controls = DiagramCanvasControls()
     @State private var showsLegend = false
+    @State private var showsUnsettled = false
     @State private var isNaming = false
     @State private var newName = ""
     @AppStorage("diagram.showsOverview") private var showsOverview = true
@@ -98,6 +106,15 @@ struct DiagramTabView: View {
             } else if let reading = state.reading,
                let notice = DiagramText.notice(for: reading, of: state.name, isGroup: state.subject.isGroup, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption, hiddenLikely: reading.likely?.hiddenCount ?? 0)
+            }
+            if let relationships = state.relationships {
+                AnswerNotices(editor: relationships.editor)
+                if state.reading?.lacksDecisions == true {
+                    noticeRow(L("What people decided about relationships could not be read."), isWarning: true) {
+                        Button(L("Try Again")) { state.decideAgain() }.disabled(!state.canChange)
+                    }
+                }
+                if let unsettled = state.reading?.unsettled, !unsettled.isEmpty { unsettledNotice(unsettled, relationships) }
             }
             if !state.unknownNames.isEmpty {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
@@ -217,6 +234,26 @@ struct DiagramTabView: View {
         // without the keyboard.
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
+        .overlay(alignment: .bottomLeading) {
+            if let relationships = state.relationships, let line = state.lineInPanel {
+                DiagramRelationshipPanel(state: state, relationships: relationships, line: line, schema: schema) {
+                    // The table can be selected already.
+                    relationships.rows.close()
+                    // The keyboard goes on from where the line is.
+                    controls.view?.canvas.select(.table(line.child))
+                    state.wantsFocus = true
+                }
+                // Each line has a panel of its own, and keeps it when it is
+                // confirmed.
+                .id(line.id)
+            } else if state.relationships != nil, state.selectedTogether > 1 {
+                Text(L("\(state.selectedTogether) relationships run together here. The list under Find has each of them."))
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(BerryTheme.Space.md)
+                    .diagramPanel()
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if showsOverview, !controls.isSmall, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
         }
@@ -286,6 +323,26 @@ struct DiagramTabView: View {
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.bar)
+    }
+
+    /// Nothing on the canvas says that a decision has lost its effect.
+    private func unsettledNotice(_ unsettled: [RelationshipDecisions.Unsettled], _ relationships: DiagramRelationships) -> some View {
+        noticeRow(L("Decisions about relationships that do not count now") + ": \(unsettled.count)", isWarning: true) {
+            Button(L("Show")) { showsUnsettled = true }
+                .popover(isPresented: $showsUnsettled, arrowEdge: .bottom) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
+                            ForEach(FindingsModel.Decided.all(unsettled)) {
+                                DecidedRelationshipRow(decided: $0, known: state.reading?.decided?.decisions, editor: relationships.editor)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                    .frame(width: 440)
+                    .frame(maxHeight: 360)
+                }
+        }
     }
 
     private func startNaming() {

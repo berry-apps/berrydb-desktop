@@ -69,6 +69,26 @@ public struct ColumnText: Sendable {
         }
     }
 
+    /// Whether the catalog's `catalogType` is one of characters whose values
+    /// the server fills up with blanks. The blanks at the end say nothing
+    /// there: `character` of PostgreSQL
+    /// (https://www.postgresql.org/docs/current/datatype-character.html),
+    /// `char` and `nchar` of SQL Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment),
+    /// and `CHAR` of MySQL, which takes them off when it is read
+    /// (https://dev.mysql.com/doc/refman/8.4/en/char.html). SQLite fills up
+    /// nothing, whatever a column is declared as.
+    public static func isBlankFilled(_ catalogType: String) -> Bool {
+        ["character", "char", "nchar", "bpchar"].contains(ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces))
+    }
+
+    /// `text` as a column that fills up its values means it.
+    public static func withoutFilling(_ text: String) -> String {
+        var scalars = Substring(text).unicodeScalars
+        while scalars.last == " " { scalars.removeLast() }
+        return String(scalars)
+    }
+
     /// Whether the catalog's `catalogType` is `bit` or `bit varying`.
     static func isBit(_ catalogType: String?) -> Bool {
         guard let catalogType else { return false }

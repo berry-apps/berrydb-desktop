@@ -125,7 +125,7 @@ struct BackupConnection: Sendable {
     @discardableResult
     static func end(_ session: Session) -> Task<Void, Never> {
         Task {
-            if let rollback = session.dialect.transactions.rollback { _ = try? await rows(rollback, on: session.connection) }
+            if let rollback = session.dialect.transactions.rollback { _ = try? await session.connection.allRows(rollback) }
             session.gate.close()
             await session.connection.close()
             SessionStateTracker.shared.forget(sessionID: session.id)
@@ -173,32 +173,32 @@ struct BackupConnection: Sendable {
             // and the file has it in UTC, as one of mysqldump does
             // (https://dev.mysql.com/doc/refman/8.4/en/mysqldump.html#option_mysqldump_tz-utc).
             // Where this is refused the dump converts each value itself.
-            _ = try? await rows("SET SESSION time_zone = '+00:00'", on: connection)
-            reading.withoutTransactions = try await rows(
+            _ = try? await connection.allRows("SET SESSION time_zone = '+00:00'")
+            reading.withoutTransactions = try await connection.allRows(
                 """
                 SELECT t.TABLE_NAME FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
                 WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE NOT IN ('VIEW', 'SYSTEM VIEW', 'SEQUENCE')
                   AND t.ENGINE IS NOT NULL AND COALESCE(e.TRANSACTIONS, 'NO') <> 'YES'
                 ORDER BY t.TABLE_NAME
-                """, on: connection
+                """
             ).compactMap { $0.text(0) }
         case .sqlite:
             // A read transaction starts with the first read. It keeps others
             // from writing unless the file has a write-ahead log
             // (https://www.sqlite.org/isolation.html, https://www.sqlite.org/wal.html#concurrency).
             begin = ["BEGIN", "SELECT count(*) FROM sqlite_master"]
-            reading.blocksWriters = try await rows("PRAGMA journal_mode", on: connection).first?.text(0)?.lowercased() != "wal"
+            reading.blocksWriters = try await connection.allRows("PRAGMA journal_mode").first?.text(0)?.lowercased() != "wal"
         case .sqlserver:
             // https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql
             // 1 is on; 2 and 3 are on the way to the other setting.
-            let state = try await rows(
-                "SELECT CONVERT(int, snapshot_isolation_state) FROM sys.databases WHERE database_id = DB_ID()", on: connection
+            let state = try await connection.allRows(
+                "SELECT CONVERT(int, snapshot_isolation_state) FROM sys.databases WHERE database_id = DB_ID()"
             )
             guard state.first?.integer(0) == 1 else { return BackupReading(oneByOne: .snapshotIsolationOff) }
             // https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transactions-with-memory-optimized-tables
             // Asked for as text, since the column is not there before SQL
             // Server 2014, where the question then fails.
-            let inMemory = try? await rows("SELECT TOP 1 1 FROM sys.tables WHERE is_memory_optimized = 1", on: connection)
+            let inMemory = try? await connection.allRows("SELECT TOP 1 1 FROM sys.tables WHERE is_memory_optimized = 1")
             guard inMemory?.isEmpty ?? true else { return BackupReading(oneByOne: .memoryOptimizedTables) }
             // The moment is that of the first read of a table's rows. A read
             // of the catalog or of a temporary table does not count (tried on
@@ -220,7 +220,7 @@ struct BackupConnection: Sendable {
             return BackupReading(oneByOne: .openConnection)
         }
         do {
-            for sql in begin { _ = try await rows(sql, on: connection) }
+            for sql in begin { _ = try await connection.allRows(sql) }
         } catch let error as DriverError {
             // A pooler that hands out the server for one statement at a time
             // refuses a transaction. A SQLite file that is locked refuses
@@ -228,7 +228,7 @@ struct BackupConnection: Sendable {
             guard case .queryFailed(let message, _, let fields) = error, driver != .sqlite else { throw error }
             try Task.checkCancellation()
             if fields?.isStop == true { throw BackupConnectionError.tableLocked }
-            _ = try? await rows("ROLLBACK", on: connection)
+            _ = try? await connection.allRows("ROLLBACK")
             return BackupReading(oneByOne: .refused(message))
         }
         return reading
@@ -239,27 +239,19 @@ struct BackupConnection: Sendable {
     private static func readableTables(
         on connection: any DriverConnection, among tables: [SchemaObject]?
     ) async throws -> [String] {
-        let found = try await rows(
+        let found = try await connection.allRows(
             """
             SELECT n.nspname::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname)
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
               AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
             ORDER BY c.oid
-            """, on: connection
+            """
         )
         let wanted = tables.map { Set($0.map { [$0.database ?? "public", $0.name] }) }
         return found.compactMap { row in
             guard let schema = row.text(0), let name = row.text(1), wanted?.contains([schema, name]) != false else { return nil }
             return row.text(2)
         }
-    }
-
-    private static func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in connection.execute(sql) {
-            if case .rows(let batch) = event { rows += batch }
-        }
-        return rows
     }
 }

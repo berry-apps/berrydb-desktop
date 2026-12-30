@@ -1,5 +1,6 @@
 import AppKit
 import BerryDriverKit
+import BerryDriverTestKit
 import BerryStore
 import SwiftUI
 import Testing
@@ -19,7 +20,8 @@ struct FindingsPictures {
         _ name: String, _ model: FindingsModel = FindingsModel(), schema: StoredSchemaPanel = .checked,
         production: ProductionOffer? = nil,
         queries: InsightsReport = InsightsReport(insights: [FoundThings.query], workloadSkipped: nil, queries: 12, queriesRead: 12),
-        isFocused: Bool = false, _ load: @escaping @MainActor () async throws -> FindingsReport?
+        relationships: RelationshipRowsModel = RelationshipRowsModel(), isFocused: Bool = false,
+        _ load: @escaping @MainActor () async throws -> FindingsReport?
     ) async throws {
         for (suffix, width) in [("", 900.0), ("-narrow", 320)] {
             try await ViewSnapshot.write(
@@ -27,7 +29,8 @@ struct FindingsPictures {
                 prepare: { view in if isFocused { Self.emphasize(view) } },
                 FindingsView(
                     model: model, schema: schema, production: production, key: 0, load: { _ in try await load() },
-                    loadQueries: { queries }, onReveal: { _ in }, onOpenSQL: { _ in }, onDismissQuery: { _ in }, onBringBackQuery: { _ in }, onClose: {}
+                    loadQueries: { queries }, onReveal: { _ in }, onOpenSQL: { _ in }, relationships: relationships,
+                    readRows: { $0.rows(in: FoundThings.shop) }, onDismissQuery: { _ in }, onBringBackQuery: { _ in }, onClose: {}
                 )
             )
         }
@@ -50,6 +53,49 @@ struct FindingsPictures {
         }
         let schema = StoredSchemaPanel.showing(checked: FoundThings.day, objects: 3, isReading: true)
         try await write("reading-again", schema: schema) { FoundThings.report(Self.many) }
+    }
+
+    /// What people decided about relationships: what counts, and what does not.
+    @Test func decided() async throws {
+        let entries = [
+            FoundThings.decision("orders", "customer", "customers", confirmed: false), FoundThings.decision("orders", "customer", "clients", confirmed: true),
+        ]
+        let decided = FoundThings.decided(entries, in: FoundThings.shop)
+        for filter in [FindingsModel.Filter.open, .answered] {
+            let model = FindingsModel()
+            model.filter = filter
+            try await write("decided-\(filter)", model) { FoundThings.report([FindingsReport.Item](), decided: 1, relationships: decided) }
+        }
+    }
+
+    /// The panel in the row of a relationship: before the rows are read, while
+    /// they are, and with what was counted, also once it is closed.
+    @Test func checkingTheRows() async throws {
+        let finding = FoundThings.likely("orders", "customer", to: "customers"), place = try #require(RelationshipPlace(finding))
+        let asked = try #require(place.rows(in: FoundThings.shop)), stand = ReadingStand(), model = FindingsModel()
+        let rows = RelationshipRowsModel(
+            canRead: { true }, newReading: { reading, _ in stand.model(of: reading.table, reading.measures) }, dialect: { TestSQLDialect() }
+        )
+        model.setOpen(.check(.likelyRelationship), true)
+        model.setOpen(.finding(finding.id), true)
+        @MainActor func write(_ name: String) async throws {
+            try await self.write("check-\(name)", model, relationships: rows) { FoundThings.report([finding]) }
+        }
+        try await write("button")
+        rows.openCheck(place, asked)
+        let reading = try #require(rows.open?.reading)
+        reading.load()
+        await reading.settle()
+        try await write("panel")
+        reading.start()
+        stand.give(ReadingStand.check(reading.reading, rows: 640_000, withoutParent: 2))
+        try await until { await reading.result != nil }
+        try await write("running")
+        stand.give(ReadingStand.check(reading.reading, rows: 1_290_412, withoutParent: 3, .finished))
+        await reading.settle()
+        try await write("finished")
+        rows.close()
+        try await write("closed")
     }
 
     @Test func nothingFound() async throws {

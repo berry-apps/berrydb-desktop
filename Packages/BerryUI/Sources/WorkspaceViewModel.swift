@@ -630,7 +630,8 @@ public final class WorkspaceViewModel {
     /// database, which come after the schema and leave `graphChangedAt` as it
     /// was.
     public private(set) var rulesRevision = 0
-    /// Moves with every change of a name or a description, in any window.
+    /// Moves with every change of a name or a description, in any window, and
+    /// when another one counted the rows of a relationship.
     public internal(set) var annotationsRevision = 0 {
         didSet { readGivenNames(again: true) }
     }
@@ -749,6 +750,10 @@ public final class WorkspaceViewModel {
     /// with the window. Nil for a connection that is not saved, and in a window
     /// on another database than the connection's own.
     @ObservationIgnored private(set) var graphPlace: String?
+    /// Where `openedProfile` leads. Unlike `graphPlace` it is there in the
+    /// window of another database too, so whatever is kept by it names the
+    /// database beside it.
+    var connectionPlace: String? { openedProfile.map { $0.placeFingerprint(database: $0.database) } }
     /// Profiles whose graph work stopped with their session and which have
     /// not been opened again.
     @ObservationIgnored private var leftGraphProfiles: Set<UUID> = []
@@ -895,8 +900,11 @@ public final class WorkspaceViewModel {
         guard activeProfileID == profileID, let session else { return }
         rulesRevision += 1
         // The pass is of this window, and the others show the same schema.
-        for other in windowsOnTheStore where other !== self && other.schemaProfileID == profileID { other.rulesRevision += 1 }
+        let others = windowsOnTheStore.filter { $0 !== self && $0.schemaProfileID == profileID }
+        for other in others { other.rulesRevision += 1 }
         await reloadSchemaStatus()
+        // The rules have what the columns lack, such as the length of a type.
+        for window in [self] + others { await window.compareKeptChecks() }
         // The line about the check was written before the rules were read.
         switch schemaCheck {
         case .unchanged, .changed: await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
@@ -967,6 +975,8 @@ public final class WorkspaceViewModel {
         let operations = closeOperationMonitor()
         let diagrams = closeDiagramsOfWindow()
         let details = closeObjectsOfWindow()
+        // Insights has no window of its own.
+        relationshipRows.close()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -987,9 +997,10 @@ public final class WorkspaceViewModel {
 
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
-    /// Without one a session that has no tunnel is left alone. The caller has
-    /// cancelled what runs; the backups, restores and imports get the time to
-    /// undo or remove what they leave half done.
+    /// Without one a session that has no tunnel is left alone, but for the
+    /// readings of its tables. The caller has cancelled what else runs; the
+    /// backups, restores and imports get the time to undo or remove what they
+    /// leave half done.
     private func endOfSession() -> @Sendable () async -> Void {
         closeTunnel()
         productionCheck.forget()
@@ -1004,8 +1015,11 @@ public final class WorkspaceViewModel {
         transaction.onOpen = { Task { await end() } }
         let wasOpen = transaction.isActive
         // Neither what still waits nor what is approved later may start.
-        if wasOpen { session.gate.close() }
+        if wasOpen { session.gate.refuseWork() }
+        // Now, since the app can quit before the other connections are closed.
+        let readings = Task { await BoundedReader.endAll(of: session) }
         return { [transaction, runningWork] in
+            await readings.value
             await runningWork.stopAndWait()
             // Closed without a ROLLBACK, which the server does then: a save
             // or an import in the transaction refuses it, and a statement of
@@ -1053,7 +1067,7 @@ public final class WorkspaceViewModel {
     private func stopWork(on session: Session) {
         cancelRunningWork(on: session)
         // Neither what still waits nor what is approved later may start.
-        session.gate.close()
+        session.gate.refuseWork()
     }
 
     /// Stops all that runs for this workspace, or only what runs in `ending`.
@@ -1078,6 +1092,7 @@ public final class WorkspaceViewModel {
             case .diagram(let state): closeDiagram(state)
             case .object(let state): state.close()
             case .tool(.importCSV): csvImport?.stop()
+            case .tool(.insights): relationshipRows.close()
             // A chart draws from rows it holds, without the connection.
             case .tool, .screen, .alterTable, .mermaidDiagram, .chart: break
             }
@@ -1151,6 +1166,8 @@ public final class WorkspaceViewModel {
     /// workspace has stopped its own.
     static func stopWorkAndCloseSessions(of workspaces: [WorkspaceViewModel], in manager: ConnectionManager) async {
         for workspace in workspaces { workspace.cancelRunningWork(on: workspace.session) }
+        // Not after the wait below. `closeAll()` waits for their statements.
+        for session in workspaces.compactMap(\.session) { Task { await BoundedReader.endAll(of: session) } }
         let end = ContinuousClock.now + .seconds(2)
         for workspace in workspaces {
             await workspace.runningWork.stopAndWait(atMost: ContinuousClock.now.duration(to: end))
@@ -1195,7 +1212,7 @@ public final class WorkspaceViewModel {
     /// and what this returns closes it.
     private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () async -> Void)? {
         switch item {
-        case .runningBackup, .runningWork: return nil
+        case .runningBackup, .runningWork, .runningReading: return nil
         default: break
         }
         guard let store, let profileID = activeProfileID else { return nil }
@@ -2334,6 +2351,9 @@ public final class WorkspaceViewModel {
             disconnect()
             await connectionManager.close(old.id)
             await closingGraphWork?.value
+            // A reading that has just ended keeps its numbers, which must not
+            // come after the others are deleted.
+            await runningWork.stopAndWait()
         }
         let url = SampleDatabase.fileURL(reset.edition, in: reset.dataDirectory)
         var failure: String?
@@ -2420,7 +2440,7 @@ public final class WorkspaceViewModel {
             openedNotice = ConnectionTLSText.openNotice(for: newSession.config)
             changeSession(to: newSession, of: profile)
             graphSession = databaseTarget == nil ? newSession : nil
-            graphPlace = databaseTarget == nil ? openedProfile.map { $0.placeFingerprint(database: $0.database) } : nil
+            graphPlace = databaseTarget == nil ? connectionPlace : nil
             watchTunnel(of: newSession)
             useServer = { [newSession] in newSession.recognise($0) }
             if let profileID { leftGraphProfiles.remove(profileID) }
@@ -3155,9 +3175,11 @@ public final class WorkspaceViewModel {
         let readAt = try? await offMainActor { try store.schemaStatsReadAt(profileID: profileID) }
         let failedAt = try? await offMainActor { try place.flatMap { try store.statisticsFailure(profileID: profileID, place: $0) }?.at }
         guard schemaProfileID == profileID else { return }
-        if storedSchema != state { storedSchema = state }
+        let isOther = storedSchema != state
+        if isOther { storedSchema = state }
         if statisticsReadAt != readAt { statisticsReadAt = readAt }
         if graphPlace == place, statisticsFailedAt != failedAt { statisticsFailedAt = failedAt }
+        if isOther { await compareKeptChecks() }
     }
 
     /// Every window on this connection shows the new numbers, or that there are
@@ -3332,10 +3354,12 @@ public final class WorkspaceViewModel {
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
         if schemaProfileID == profileID {
+            let isOther = storedSchema != state
             loadedGraphs = [:]
             storedSchema = state
             graphChangedAt = state?.changedAt
             if let state { noteSchemaScopeHint(state, profileID: profileID) }
+            if isOther { await compareKeptChecks() }
         }
         // After this one, in which the person works.
         for other in windowsOnTheStore where other !== self && other.schemaProfileID == profileID { await other.reloadSchemaStatus() }
@@ -5329,7 +5353,10 @@ public final class WorkspaceViewModel {
     private(set) var newTableDraft: TableDesignDraft?
     /// What the Users tab lists.
     let usersModel = DatabaseUsersModel()
-    @ObservationIgnored private(set) lazy var findingsModel = FindingsModel(answers: FindingAnswerEditor(work: findingAnswerWork))
+    @ObservationIgnored private(set) lazy var findingsModel = newFindingsModel()
+    @ObservationIgnored let relationshipChecks = RelationshipChecks()
+    /// The check in Insights.
+    @ObservationIgnored private(set) lazy var relationshipRows = newRelationshipRows()
     /// The one reading of a production database.
     @ObservationIgnored private(set) lazy var productionCheck = ProductionCheck { [weak self] in _ = try await self?.checkOnce() }
     /// What the other tools have on the screen.
@@ -5644,8 +5671,11 @@ public final class WorkspaceViewModel {
             forgetUnlessHeld(draft)
         case .tool(let kind):
             toolScreens.forget(kind)
-            // Nobody could stop it or see that it goes on.
-            if kind == .insights { productionCheck.stop() }
+            // Nobody could stop them or see that they go on.
+            if kind == .insights {
+                productionCheck.stop()
+                relationshipRows.close()
+            }
         case .screen, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -5696,6 +5726,7 @@ public final class WorkspaceViewModel {
         // connection before.
         usersModel.load(from: nil)
         findingsModel.reset()
+        relationshipRows.reset()
         closeProcessList()
         closeSchemaCompare()
         closeSchemaBaseline()

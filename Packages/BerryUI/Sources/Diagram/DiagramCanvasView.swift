@@ -1,5 +1,6 @@
 import AppKit
 import BerryDiagram
+import BerryGraph
 import SwiftUI
 
 /// What the diagram offers for a table and the workspace does.
@@ -48,6 +49,15 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.showsLikely = state.showsLikely
         view.canvas.onLikely = state.canChange ? { state.toggleLikely() } : nil
         view.canvas.onHideLikely = state.canChange ? { state.hideLikely($0) } : nil
+        view.canvas.decider = state.relationships == nil ? nil : state
+        view.canvas.onDecide = state.reading?.decided == nil || state.relationships?.editor.isSaving == true ? nil : { decision, id in
+            guard let line = state.reading?.model.guesses.first(where: { $0.id == id }) else { return }
+            if decision == .confirm, state.replacesAnother(line) {
+                state.wanted = .keys([id])
+            } else if let subject = RelationshipSubject(line.constraint) {
+                state.decide(decision, on: subject)
+            }
+        }
         view.canvas.mark(state.finder.marks)
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
@@ -463,6 +473,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var showsLikely = false
     var onLikely: (() -> Void)?
     var onHideLikely: (([String]) -> Void)?
+    /// Set where a panel opens for a selected line that no foreign key
+    /// declares, and where a decision about it can be undone.
+    var decider: DiagramTabState?
+    /// Says what the line of this id is. Nil where that cannot be kept.
+    var onDecide: ((RelationshipDecisions.Decision, String) -> Void)?
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
     /// Set while the tables can be moved.
     var editor: DiagramTabState?
@@ -657,8 +672,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     /// What adds the tables that keys refer to and that are not here, with
     /// their names. Nil when all are here.
     func missingParents(of keys: [String]) -> (names: String, addition: DiagramAddition)? {
-        guard let model = drawing?.model, let table = model.relationships.first(where: { keys.contains($0.id) })?.child else { return nil }
-        let parents = model.absentParents(of: model.relationships.lazy.filter { keys.contains($0.id) })
+        guard let model = drawing?.model, let table = model.lines.first(where: { keys.contains($0.id) })?.child else { return nil }
+        let parents = model.absentParents(of: model.lines.lazy.filter { keys.contains($0.id) })
         guard !parents.isEmpty else { return nil }
         return (parents.map { DiagramText.name(of: $0, in: model) }.joined(separator: ", "), .tables(parents, nextTo: table))
     }
@@ -671,7 +686,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     /// Nil where nothing can be undone at any time.
     private var steps: DiagramUndo? {
-        schema?.steps ?? editor.map { DiagramUndo(state: $0, edits: nil) }
+        schema?.steps ?? (editor ?? decider).map { DiagramUndo(state: $0, edits: nil) }
     }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -753,7 +768,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 add(isExpanded ? L("Show Fewer Columns") : L("Show All Columns")) { [onToggleColumns] in onToggleColumns(id) }
             }
             menu.addItem(.separator())
-            let parents = missingParents(of: (drawing?.model.relationships ?? []).filter { $0.child == id }.map(\.id))
+            let parents = missingParents(of: (drawing?.model.lines ?? []).filter { $0.child == id }.map(\.id))
             add(L("Add Tables It Refers To"), isEnabled: onAdd != nil && parents != nil) { [onAdd] in parents.map { onAdd?($0.addition) } }
             add(L("Add Tables That Refer to It"), isEnabled: onAdd != nil && isRead) { [onAdd] in onAdd?(.children(of: id)) }
             if id != drawing?.root {
@@ -781,10 +796,18 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             if let parents = missingParents(of: ids) {
                 add(L("Add \(parents.names)"), isEnabled: onAdd != nil) { [onAdd] in onAdd?(parents.addition) }
             }
-            if keys.contains(where: \.isLikely) {
-                add(keys.count == 1 ? L("Hide Likely Relationship") : L("Hide Likely Relationships"), isEnabled: onHideLikely != nil) {
-                    [onHideLikely] in onHideLikely?(keys.map(\.id))
+            if keys.count == 1, let line = keys.first, line.isLikely, let onDecide {
+                let decisions: [RelationshipDecisions.Decision] = line.isConfirmed ? [.takeBack] : [.confirm, .reject]
+                for decision in decisions {
+                    // The panel opens first and names what goes.
+                    let asks = decision == .confirm && decider?.replacesAnother(line) == true
+                    add(RelationshipText.title(decision) + (asks ? "…" : "")) { onDecide(decision, line.id) }
                 }
+            }
+            // One that a person confirmed is always shown.
+            let guesses = keys.filter { $0.isLikely && !$0.isConfirmed }
+            if !guesses.isEmpty {
+                add(L("Hide on This Diagram"), isEnabled: onHideLikely != nil) { [onHideLikely] in onHideLikely?(guesses.map(\.id)) }
             }
             addSchemaItems(to: menu, for: target)
         case .note, .area: addKeptItems(to: menu, for: target)
@@ -870,6 +893,12 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         onSelect(target)
     }
 
+    /// Whether a panel says what the note would, and more.
+    private func opensPanel(_ target: DiagramTarget?) -> Bool {
+        guard decider != nil, case .keys(let ids)? = target, ids.count == 1 else { return false }
+        return drawing?.model.guesses.contains { $0.id == ids[0] } == true
+    }
+
     /// Goes to it with the keyboard, which another view can have when the
     /// command comes from VoiceOver or a menu.
     func focus(on target: DiagramTarget) {
@@ -914,7 +943,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             scrollView?.reveal(place.area)
             // Of a line longer than the window, the end with the child.
             scrollView?.reveal(CGRect(origin: place.start, size: .zero))
-            say(target, at: place.start)
+            if !opensPanel(target) { say(target, at: place.start) }
         }
         // The list beside the canvas keeps the keyboard, and VoiceOver in it.
         guard window?.firstResponder === self else { return }
@@ -1033,7 +1062,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         }
         let target = drawing.target(at: place, zoom: zoom)
         select(target)
-        if case .keys? = target { say(target, at: place) }
+        if case .keys? = target, !opensPanel(target) { say(target, at: place) }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {

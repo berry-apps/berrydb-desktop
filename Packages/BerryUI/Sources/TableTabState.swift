@@ -85,7 +85,10 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             var inputs: (byName: [String: ColumnInput], isComplete: Bool) = ([:], true)
             do {
                 let detail = try await catalog.tableDetail(ref)
-                inputs = try await catalog.columnInputs(of: detail)
+                // As `canEdit` and `canInsert` will have it.
+                let hasKey = !ChangeSet(table: ref, columns: detail.columns).pkColumns.isEmpty
+                let takesEdits = !isReadOnlyConnection && (hasKey || buffer.rowCount == 0)
+                inputs = try await catalog.columnInputs(of: detail, offersValues: takesEdits)
                 read = .success(detail)
             } catch DriverError.databaseChanged {
                 // The next reload may find the connection back in the

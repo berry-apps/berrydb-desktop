@@ -102,10 +102,17 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
 public struct UniqueKey: Sendable, Hashable {
     public let name: String?
     public let columns: [String]
+    /// Whether the server would have to sort to give the rows in the order of
+    /// `columns`: the index mixes ascending and descending, sorts by other
+    /// rules than the columns, is divided by a column that is not its first,
+    /// or has no order at all, as a hash index. False also where the catalog
+    /// was not asked, as for SQLite.
+    public let isUnordered: Bool
 
-    public init(name: String?, columns: [String]) {
+    public init(name: String?, columns: [String], isUnordered: Bool = false) {
         self.name = name
         self.columns = columns
+        self.isUnordered = isUnordered
     }
 }
 

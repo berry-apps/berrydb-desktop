@@ -140,6 +140,41 @@ struct CommentReviewServerTests {
         }
     }
 
+    /// The answers to what was found about an index and a check.
+    @Test(.enabled(if: !TestServer.postgresFamily.isEmpty), arguments: TestServer.postgresFamily)
+    func answersGoAlongWithAnIndexAndACheck(server: TestServer) async throws {
+        let schema = "berry_answers_\(UUID().uuidString.prefix(8).lowercased())", orders = TableRef(database: schema, name: "orders")
+        try await withWorkspace(PostgresDriver.self, server, database: nil, setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).orders (id int, CONSTRAINT positive CHECK (id > 0))",
+            "CREATE INDEX by_day ON \(schema).orders (id)",
+        ], cleanup: ["DROP SCHEMA IF EXISTS \(schema) CASCADE"]) { workspace, names in
+            let session = try #require(workspace.session)
+            let key = SchemaObjectKey(database: schema, name: "orders", kind: "table")
+            let places: [(SchemaAnnotation.Place, Finding.Check)] = [
+                (.index("by_day", of: key), .indexIdle), (.constraint("positive", columns: [], of: key), .constraintOff),
+            ]
+            let answers = places.map { SchemaAnnotations.Edit(place: $0.0, field: .finding($0.1), value: "Known", former: nil) }
+            #expect(try names.confirm(answers, by: "An", seen: [:], at: ObjectSamples.day).isEmpty)
+            for isCommitted in [false, true] {
+                #expect(await workspace.transaction.begin(session: session))
+                let design = try await TableDesign.load(orders, from: session.introspector)
+                var renamed = design
+                for index in renamed.indexes.indices where renamed.indexes[index].name == "by_day" { renamed.indexes[index].name = "by_date" }
+                let check = try #require(renamed.checks?.firstIndex { $0.name == "positive" })
+                renamed.checks?[check].name = "over_zero"
+                let failure = await workspace.applyAlteration(original: design, edited: renamed)
+                #expect(failure == nil && workspace.uncommittedChanges.count == 1)
+
+                let isEnded = isCommitted
+                    ? await workspace.transaction.commit(session: session) : await workspace.transaction.rollback(session: session)
+                #expect(isEnded)
+                try await GridWindow.untilShown { workspace.uncommittedChanges.isEmpty }
+                await workspace.notingChanges?.value
+                #expect(try Set(names.all().compactMap(\.place.column)) == (isCommitted ? ["by_date", "over_zero"] : ["by_day", "positive"]))
+            }
+        }
+    }
+
     /// The login may change the first table and not the second.
     @Test(.enabled(if: !TestServer.mysqlFamily.isEmpty), arguments: TestServer.mysqlFamily)
     func writingACommentDoesNotMakeAConfirmationOld(server: TestServer) async throws {

@@ -117,8 +117,7 @@ struct DiagramDrawing: Sendable, Identifiable {
 
     /// All of it, on white.
     var picture: DiagramPicture {
-        var texts: [String] = []
-        if !model.guesses.isEmpty { texts.append(L("Dashed lines: likely relationships that no foreign key declares")) }
+        var texts = DiagramText.dashedLines(in: model)
         if scene.hasPlans { texts.append(L("Not applied yet: plus is new, dot is changed, minus is to be removed")) }
         let shown = texts.isEmpty ? scene : scene.captioned(texts.joined(separator: ". "), measuring: DiagramFonts.app)
         return DiagramPicture(shown, painter: Self.painter)

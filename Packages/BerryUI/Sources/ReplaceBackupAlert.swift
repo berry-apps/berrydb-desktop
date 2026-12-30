@@ -27,9 +27,7 @@ enum ReplaceBackupAlert {
     }
 
     static func ask(about name: String) async -> Bool {
-        let alert = make(for: name)
-        guard let window = NSApp.keyWindow else { return alert.runModal() == .alertFirstButtonReturn }
-        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+        await make(for: name).isConfirmed(over: NSApp.keyWindow)
     }
 
     static func make(for name: String, bundle: Bundle = berryModuleBundle) -> NSAlert {

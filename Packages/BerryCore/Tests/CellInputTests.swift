@@ -136,27 +136,103 @@ struct CellInputTests {
         #expect(!isStoredAnew("json", .postgres) && !isStoredAnew("text", .postgres) && !isStoredAnew("json", .sqlite))
     }
 
+    private func inputs(
+        of columns: [(name: String, type: String)], types: Result<[String: ColumnValueType], DriverError> = .success([:]),
+        checks: Result<[String], DriverError> = .success([]), switchedOff: [String] = [], offersValues: Bool = true
+    ) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "types"),
+            connection: TypesConnection(types: types, checks: checks.map { conditions in
+                conditions.map { TableCheck(name: nil, condition: $0) }
+                    + switchedOff.map { TableCheck(name: nil, condition: $0, extras: ["NOCHECK CONSTRAINT"]) }
+            }), capabilities: Capabilities(), dialect: TestSQLDialect(),
+            driverDisplayName: "Test", tunnel: nil, recordHistory: false
+        )
+        return try await SchemaCatalog(session: session).columnInputs(of: TableDetail(
+            ref: TableRef(name: "t"), columns: columns.map {
+                ColumnInfo(name: $0.name, declaredType: $0.type, isNullable: true, defaultValue: nil, isPrimaryKey: false)
+            }, indexes: [], foreignKeys: []
+        ), offersValues: offersValues)
+    }
+
+    /// No check keeps back what the server may take.
+    @Test func anotherValueCanStillBeTyped() async throws {
+        let byName = try await inputs(
+            of: [("State", "varchar(20)"), ("n", "int"), ("on", "bit"), ("day", "date"), ("b", "varbinary(9)")],
+            checks: .success(["([state]='open' OR [state]='new')", "([n]=(300) OR [n]=(2.5) OR [n]=(1))", "([on]=(1))", "([day]='2024-01-01')", "([b]='x')"])
+        ).byName
+        let state = try #require(byName["state"]), number = try #require(byName["n"])
+        #expect(state.offered == ["new", "open"] && state.input == .text)
+        #expect(try state.entered("other") == "other" && state.entered("") == "")
+        // The type of the column still decides.
+        #expect(number.offered == ["1", "300"] && number.input.isNumber)
+        #expect(try number.entered("7") == "7" && number.entered("") == nil)
+        #expect(throws: CellInput.Refusal.notWhole) { try number.entered("2.5") }
+        #expect(byName["on"]?.input == .boolean)
+        for name in ["on", "day", "b"] { #expect(byName[name]?.offered == [], "\(name)") }
+    }
+
+    @Test func severalChecksOfferWhatAllOfThemList() async throws {
+        let checks = ["([a]='z' OR [a]='y' OR [a]='x')", "(len([a])<(5))", "([a]='w' OR [a]='y' OR [a]='z')", "([b]='x')", "([b]='y')", "([b]='x')"]
+        let byName = try await inputs(of: [("a", "varchar(9)"), ("b", "varchar(9)")], checks: .success(checks)).byName
+        #expect(byName["a"]?.offered == ["y", "z"] && byName["b"]?.offered == [])
+        // Which of the two the check is about cannot be told.
+        let twins = try await inputs(of: [("a", "varchar(9)"), ("A", "varchar(9)")], checks: .success(checks)).byName
+        #expect(twins["a"]?.offered == [])
+    }
+
+    /// Such as the one that a longer list has replaced.
+    @Test func aCheckThatIsOffTakesNoValueAway() async throws {
+        let off = ["([a]='open' OR [a]='new')", "([b]='x')"]
+        let byName = try await inputs(
+            of: [("a", "varchar(9)"), ("b", "varchar(9)")], checks: .success(["([a]='closed' OR [a]='open' OR [a]='new')"]), switchedOff: off
+        ).byName
+        #expect(byName["a"]?.offered == ["new", "open", "closed"] && byName["b"]?.offered == [])
+    }
+
+    /// Two checks can write one value in two ways.
+    @Test func aValueInTwoSpellingsIsInBothLists() async throws {
+        let checks = ["([n]=(2) OR [n]=(1))", "([n]=(3.0) OR [n]=(1.0))", "([a]='Open' OR [a]='New')", "([a]='new')"]
+        let byName = try await inputs(of: [("n", "decimal(5,2)"), ("a", "varchar(9)")], checks: .success(checks)).byName
+        #expect(byName["n"]?.offered == ["1"] && byName["a"]?.offered == ["New"])
+    }
+
+    @Test func theBlanksThatFillUpAValueAreNoPartOfIt() async throws {
+        let checks = ["([a]='open  ' OR [a]='new' OR [a]='open')", "([a]='open' OR [a]='x')", "([b]='x ' OR [b]='x')"]
+        let byName = try await inputs(of: [("a", "char(6)"), ("b", "varchar(6)")], checks: .success(checks)).byName
+        #expect(byName["a"]?.offered == ["open"] && byName["a"]?.isBlankFilled == true)
+        #expect(byName["b"]?.offered == ["x", "x "] && byName["b"]?.isBlankFilled == false)
+        #expect(ColumnInput(catalogType: "character(6)", driver: .postgres, isNullable: true).isBlankFilled)
+        #expect(!ColumnInput(catalogType: "character varying(6)", driver: .postgres, isNullable: true).isBlankFilled)
+        #expect(!ColumnInput(catalogType: "CHAR(6)", driver: .sqlite, isNullable: true).isBlankFilled)
+    }
+
+    @Test func theChecksAreNotReadWhereNothingIsEntered() async throws {
+        let moved = DriverError.databaseChanged(expected: "a", current: "b")
+        let read = try await inputs(of: [("a", "varchar(9)")], checks: .failure(moved), offersValues: false)
+        #expect(read.isComplete && read.byName["a"]?.offered == [])
+    }
+
+    /// Whether the server refused them or the wait was given up. A connection
+    /// that is in another database says nothing about the columns either.
+    @Test func withoutTheChecksTheInputsAreWhole() async throws {
+        for error in [DriverError.queryFailed(message: "denied", code: 229), .cancelled] {
+            let read = try await inputs(of: [("a", "varchar(9)")], checks: .failure(error))
+            #expect(read.isComplete && read.byName["a"]?.offered == [])
+        }
+        let moved = DriverError.databaseChanged(expected: "a", current: "b")
+        await #expect(throws: DriverError.self) { _ = try await inputs(of: [("a", "varchar(9)")], checks: .failure(moved)) }
+    }
+
     /// Without the types behind the names the rest of what is known is used,
     /// and the caller is told. A read that was given up is done again.
     @Test func aFailureToReadTheTypesIsNotLost() async throws {
-        let detail = TableDetail(
-            ref: TableRef(name: "t"),
-            columns: [ColumnInfo(name: "At", declaredType: "datetime2", isNullable: true, defaultValue: nil, isPrimaryKey: false)],
-            indexes: [], foreignKeys: []
-        )
-        func inputs(_ result: Result<[String: ColumnValueType], DriverError>) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
-            let session = Session(
-                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "types"),
-                connection: TypesConnection(types: result), capabilities: Capabilities(), dialect: TestSQLDialect(),
-                driverDisplayName: "Test", tunnel: nil, recordHistory: false
-            )
-            return try await SchemaCatalog(session: session).columnInputs(of: detail)
-        }
-        let whole = try await inputs(.success(["At": ColumnValueType(name: "datetime2(0)")]))
+        let columns = [(name: "At", type: "datetime2")]
+        let whole = try await inputs(of: columns, types: .success(["At": ColumnValueType(name: "datetime2(0)")]))
         #expect(whole.isComplete && whole.byName["at"]?.type == "datetime2(0)")
-        let partial = try await inputs(.failure(.queryFailed(message: "denied", code: 229)))
+        let partial = try await inputs(of: columns, types: .failure(.queryFailed(message: "denied", code: 229)))
         #expect(!partial.isComplete && partial.byName["at"]?.type == "datetime2")
-        await #expect(throws: DriverError.self) { _ = try await inputs(.failure(.cancelled)) }
+        await #expect(throws: DriverError.self) { _ = try await inputs(of: columns, types: .failure(.cancelled)) }
     }
 
     // MARK: Numbers
@@ -259,9 +335,11 @@ struct CellInputTests {
 }
 
 private actor TypesConnection: DriverConnection {
-    struct Types: ValueTypeReading {
+    struct Types: ValueTypeReading, CheckConditionReading {
         let types: Result<[String: ColumnValueType], DriverError>
+        let checks: Result<[TableCheck], DriverError>
 
+        func checkConditions(of table: TableRef) async throws -> [TableCheck] { try checks.get() }
         func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] { try types.get() }
         func databases() async throws -> [DatabaseInfo] { [] }
         func objects(in database: String?) async throws -> [SchemaObject] { [] }
@@ -273,7 +351,9 @@ private actor TypesConnection: DriverConnection {
     nonisolated let id = UUID()
     nonisolated let introspector: any Introspector
 
-    init(types: Result<[String: ColumnValueType], DriverError>) { introspector = Types(types: types) }
+    init(types: Result<[String: ColumnValueType], DriverError>, checks: Result<[TableCheck], DriverError> = .success([])) {
+        introspector = Types(types: types, checks: checks)
+    }
 
     nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, any Error> { AsyncThrowingStream { $0.finish() } }
     nonisolated func cancelCurrentQuery() {}

@@ -103,13 +103,35 @@ public actor SchemaCatalog {
         try await read(ref.catalog, quietly: quietly) { try await $0.tableDetail(ref) }
     }
 
-    /// The names of the columns of each of `tables` that is there now.
-    package func columnNames(of tables: Set<TableRef>) async throws -> [TableRef: Set<String>] {
-        var found: [TableRef: Set<String>] = [:]
+    /// What a rename can give another name in a table that is there now.
+    package struct Names: Sendable, Equatable {
+        package var columns: Set<String>
+        /// Also those of `keys`.
+        package var indexes: Set<String> = []
+        /// The constraints that have an index of their name.
+        package var keys: Set<String> = []
+        package var checks: Set<String> = []
+
+        package init(columns: Set<String>) { self.columns = columns }
+    }
+
+    /// The names in each of `tables` that is there now.
+    ///
+    /// - Parameter withConstraints: whether its indexes and constraints are
+    ///   read too, which asks the server more.
+    package func names(in tables: Set<TableRef>, withConstraints: Bool) async throws -> [TableRef: Names] {
+        var found: [TableRef: Names] = [:]
         for table in tables {
             let detail = try await read(table.catalog) { try await $0.tableDetails([table]).first }
             // Not every engine refuses to describe a table that is gone.
-            if let detail, !detail.columns.isEmpty { found[table] = Set(detail.columns.map(\.name)) }
+            guard let detail, !detail.columns.isEmpty else { continue }
+            var names = Names(columns: Set(detail.columns.map(\.name)))
+            if withConstraints, let rules = try await rules(of: table) {
+                names.indexes = Set(rules.indexes.map(\.name))
+                names.keys = Set(rules.constraints.filter { $0.kind != .check }.compactMap(\.name))
+                names.checks = Set(rules.constraints.filter { $0.kind == .check }.compactMap(\.name))
+            }
+            found[table] = names
         }
         return found
     }
@@ -258,25 +280,24 @@ public actor SchemaCatalog {
 
     /// How the values of each column are entered, by the column's name in
     /// lower case. Where the types behind the names cannot be read, a column
-    /// follows the name of its type, and `isComplete` is false.
-    public func columnInputs(of detail: TableDetail) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
+    /// follows the name of its type, and `isComplete` is false. Without the
+    /// checks a column offers no values, and nothing else changes.
+    ///
+    /// - Parameter offersValues: false where no value can be entered, so that
+    ///   the checks are not asked for.
+    public func columnInputs(
+        of detail: TableDetail, offersValues: Bool = true
+    ) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
         let driver = driver
         var types: [String: ColumnValueType] = [:]
         var isComplete = true
         // SQL Server's catalog names no type with its precision.
         if driver == .sqlserver || (driver == .postgres && detail.columns.contains { CellInput.needsValueType($0.declaredType) }) {
-            do {
-                types = try await read(detail.ref.catalog) {
-                    try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
-                }
-            } catch {
-                // These two say nothing about the types: the caller reads
-                // the table again.
-                switch error as? DriverError {
-                case .databaseChanged, .cancelled: throw error
-                default: isComplete = false
-                }
+            let read = try await readIfAllowed(detail.ref.catalog) {
+                try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
             }
+            types = read ?? [:]
+            isComplete = read != nil
         }
         let inputs = detail.columns.map { column in
             let type = types[column.name]
@@ -285,7 +306,44 @@ public actor SchemaCatalog {
             )
             return (column.name.lowercased(), input)
         }
-        return (Dictionary(inputs) { first, _ in first }, isComplete)
+        var byName = Dictionary(inputs) { first, _ in first }
+        guard offersValues, let engine = driver else { return (byName, isComplete) }
+        let checks: [TableCheck]?
+        do {
+            checks = try await readIfAllowed(detail.ref.catalog) {
+                try await ($0 as? any CheckConditionReading)?.checkConditions(of: detail.ref) ?? []
+            }
+        } catch DriverError.cancelled {
+            // The wait for the connection was given up. The columns were read
+            // before that and are worth more than the list.
+            checks = nil
+        }
+        // One that is off allows every value, so it neither offers any nor
+        // keeps back what another check allows.
+        for check in checks ?? [] where check.isEnforced {
+            guard let condition = check.condition, let list = CheckValues.list(in: condition, driver: engine) else { continue }
+            // Two names that differ in their case alone have one input.
+            let name = list.column.lowercased()
+            let columns = detail.columns.filter { $0.name.lowercased() == name }
+            guard columns.count == 1, CheckValues.isSame(columns[0].name, list.column, driver: engine) else { continue }
+            byName[name]?.offer(list.values)
+        }
+        return (byName, isComplete)
+    }
+
+    /// Nil when the server refused. An error that says nothing about the
+    /// table is thrown: the caller reads it again.
+    private func readIfAllowed<Value: Sendable>(
+        _ database: String?, _ body: @Sendable (any Introspector) async throws -> Value
+    ) async throws -> Value? {
+        do {
+            return try await read(database, body)
+        } catch {
+            switch error as? DriverError {
+            case .databaseChanged, .cancelled: throw error
+            default: return nil
+            }
+        }
     }
 
     func read<Value: Sendable>(

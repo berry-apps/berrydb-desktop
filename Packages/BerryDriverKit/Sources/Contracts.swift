@@ -150,6 +150,34 @@ public protocol TransactionStateReporting: DriverConnection {
     func serverTransactionState() async -> ServerTransactionState
 }
 
+/// A connection on which a statement that is stopped can take the open
+/// transaction with it. Found with `as? any TransactionLosingOnStop`. On every
+/// other one the transaction stays, or a savepoint brings it back.
+public protocol TransactionLosingOnStop: DriverConnection {
+    /// Whether a transaction is open now that would be lost. True when the
+    /// server does not say. Asked before the app stops a statement by itself,
+    /// as for a limit in time; such a statement is waited for instead.
+    func losesTransactionOnStop() async -> Bool
+}
+
+/// How the values of a statement reach the server on a connection.
+public enum ValueForm: Sendable, Equatable {
+    case parameters
+    /// Written into the text by the dialect of the engine.
+    case literals
+    /// The connection takes no parameters, and the server would read the text
+    /// in this character set, in which the literals mean something else.
+    case neither(characterSet: String)
+}
+
+/// A connection that takes no parameters in some sessions. Found with
+/// `as? any ValueFormDeciding`. Every other one takes them always.
+public protocol ValueFormDeciding: DriverConnection {
+    /// `literals` is the statement with its values written into it. Answered
+    /// from what the connection has read of its session, without a statement.
+    func valueForm(literals: String) async -> ValueForm
+}
+
 /// A connection that finds out whether a transaction is open only by sending
 /// statements for it. PostgreSQL and MySQL send the state with every answer
 /// (https://www.postgresql.org/docs/current/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-READYFORQUERY,

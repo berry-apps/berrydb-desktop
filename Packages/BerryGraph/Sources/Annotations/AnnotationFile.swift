@@ -229,9 +229,9 @@ public enum AnnotationFile {
         guard SchemaAnnotation.size(more: rest, seen: seen) <= SchemaAnnotation.largestMore, more.values.allSatisfy(\.isReadable) else { return nil }
 
         // Only a person confirms or dismisses, also in the eyes of a version
-        // that does not know the source. Only a finding is dismissed.
+        // that does not know the source.
         let origin = SchemaAnnotation.Source(rawValue: source), given = SchemaAnnotation.State(rawValue: state)
-        let isSuggestion = (given.isOfAPerson && origin != .person) || (given == .dismissed && !text.isFinding)
+        let isSuggestion = given.isOfAPerson && (origin != .person || !text.takes(given))
         return SchemaAnnotation(
             place: SchemaAnnotation.Place(object: SchemaObjectKey(database: schema, name: name, kind: kind), column: column), field: text,
             value: value, state: isSuggestion ? .suggested : given, source: origin, author: person,

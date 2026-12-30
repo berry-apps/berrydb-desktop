@@ -158,6 +158,26 @@ struct SessionGateTests {
         #expect(gate.isFree)
     }
 
+    /// What reads beside the connection still ends in order.
+    @Test func aSessionThatIsAboutToCloseLetsNothingInAndIsOpen() async throws {
+        let gate = SessionGate()
+        let first = try await gate.enter(.edits, alone: true)
+        let waiter = turn("waiter", alone: true, at: gate, noting: Order())
+        try await gate.untilQueued(1)
+
+        gate.refuseWork()
+        #expect(isNotConnected(await #expect(throws: DriverError.self) { try await waiter.value }))
+        #expect(isNotConnected(await #expect(throws: DriverError.self) {
+            _ = try await gate.enter(.statement, alone: false)
+        }))
+        first?.leave()
+        try gate.requireOpen()
+        let end = Task { await gate.untilClosed() }
+        gate.close()
+        try await within { await end.value }
+        #expect(isNotConnected(#expect(throws: DriverError.self) { try gate.requireOpen() }))
+    }
+
     /// Those who wait for the end hear of it, also when they come later.
     @Test func theEndOfASessionIsTold() async throws {
         let gate = SessionGate()

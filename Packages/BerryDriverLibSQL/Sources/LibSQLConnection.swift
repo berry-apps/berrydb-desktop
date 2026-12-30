@@ -2,7 +2,7 @@ import BerryDriverKit
 import Foundation
 import os
 
-public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
+public actor LibSQLConnection: TransactionStateReporting, TransactionLosingOnStop, ParameterBinding {
     public nonisolated let id = UUID()
     private nonisolated let client: LibSQLHTTPClient
     private let turn = ConnectionTurn()
@@ -143,6 +143,15 @@ public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
     public func serverTransactionState() -> ServerTransactionState {
         activeBaton != nil || hasLostTransaction ? .open : .none
     }
+
+    // MARK: - TransactionLosingOnStop
+
+    /// A baton is good for one request, and the answer to that request brings
+    /// the next one
+    /// (https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md).
+    /// A request that is cancelled has no answer, so the stream and its
+    /// transaction are gone. One that is lost already is not counted.
+    public func losesTransactionOnStop() -> Bool { activeBaton != nil }
 
     // MARK: - Internal query helpers for introspection
 

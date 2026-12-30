@@ -22,7 +22,9 @@ extension DiagramScene {
             if let column = key.constraint.pairs.first?.column { drawn[key.child, default: []].insert(column.spelledOut) }
         }
         var open: [DiagramNodeID: [String: [String]]] = [:]
-        for key in model.relationships where tables[key.parent] == nil && key.constraint.isTargetKnown {
+        // A guess is made between tables that are here, and a confirmed line
+        // can lead to one that is not.
+        for key in model.lines where tables[key.parent] == nil && key.constraint.isTargetKnown {
             let columns = key.constraint.pairs.map(\.column.spelledOut)
             if let column = columns.first(where: { drawn[key.child]?.contains($0) != true }) {
                 open[key.child, default: [:]][column, default: []].append(key.id)

@@ -11,7 +11,12 @@ extension TabFacts {
             self.init(["A diagram of \(Self.subject(diagram.subject, reader))."] + (failure.isEmpty ? ["Nothing is loaded yet: it is still being read."] : failure))
             return
         }
-        let model = reading.model
+        // What a person said is not the assistant's to know, only how much of it
+        // there is.
+        let confirmed = Set(reading.model.guesses.filter(\.isConfirmed).map(\.id))
+        var known = reading.model
+        known.guesses.removeAll { confirmed.contains($0.id) }
+        let model = known
         var lines = ["A diagram of \(Self.subject(diagram.subject, reader)), read \(Self.time(reading.readAt))."]
         if diagram.isReading { lines.append("It is being read again.") }
         if let failure = diagram.reloadFailure { lines.append("Reading it again failed: \(reader.error(failure))") }
@@ -27,7 +32,7 @@ extension TabFacts {
             return
         }
 
-        lines.append(Self.counts(of: model))
+        lines.append(Self.counts(of: model, confirmed: confirmed.count))
         if diagram.plan != nil {
             lines.append("Changes of its tables are planned on it and not applied. They are not given here: the tables are those of the database.")
         }
@@ -54,7 +59,11 @@ extension TabFacts {
             lines.append("Keys lead to \(Kind.table.count(absent.count)) not on the diagram: \(names).")
         }
         if let path = diagram.path { lines.append("It shows the way by keys between \(PlainTextWriter.name(of: path.start)) and \(PlainTextWriter.name(of: path.end)): \(Self.names(path.names)).") }
-        let selection = Self.selection(diagram.selection, in: model, board: diagram.board, reader)
+        var selection = Self.selection(diagram.selection, in: model, board: diagram.board, reader)
+        // Of several, `model` has only those that nobody confirmed.
+        if case .keys(let ids)? = diagram.selection, !ids.isEmpty, confirmed.isSuperset(of: ids) {
+            selection = (["Selected: a relationship that a person confirmed. Between which tables is not given here."], [])
+        }
         lines += selection.lines
         lines += Self.areas(of: diagram.board, in: model, reader)
 
@@ -81,11 +90,18 @@ extension TabFacts {
         }
     }
 
-    private static func counts(of model: DiagramModel) -> String {
+    private static func counts(of model: DiagramModel, confirmed: Int) -> String {
         var words = "It has \(Kind.table.count(model.tables.count)) and \(Kind.key.count(model.relationships.count))."
         if model.relationships.isEmpty { words += " No foreign key is declared between or from these tables." }
-        if !model.guesses.isEmpty {
-            words += " \(model.guesses.count) more relationships are guesses of the app by names and by joins in past queries. The database does not declare them."
+        let basis = "by names and by joins in views and past queries"
+        switch model.guesses.count {
+        case 0: break
+        case 1: words += " 1 more relationship is a guess of the app \(basis). The database does not declare it."
+        case let count: words += " \(count) more relationships are guesses of the app \(basis). The database does not declare them."
+        }
+        if confirmed > 0 {
+            let relationships = confirmed == 1 ? "1 relationship" : "\(confirmed) relationships"
+            words += " A person confirmed \(relationships) that no foreign key declares. Between which tables is not given here."
         }
         return words
     }

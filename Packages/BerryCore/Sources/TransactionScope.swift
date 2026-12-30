@@ -17,6 +17,12 @@ extension Session {
         return await reporter.serverTransactionState()
     }
 
+    /// Whether the open transaction would be lost with a statement that is
+    /// stopped now, savepoint or not.
+    func losesTransactionOnStop() async -> Bool {
+        await (connection as? any TransactionLosingOnStop)?.losesTransactionOnStop() ?? false
+    }
+
     /// Whether running `sql` opens or ends a transaction. One T-SQL text can
     /// hold several statements without a separator, which the dialect's look
     /// at the first words does not see; one that defines a routine has a body

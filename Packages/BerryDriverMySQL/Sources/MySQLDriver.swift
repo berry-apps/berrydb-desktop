@@ -93,7 +93,7 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting 
         MySQLStringLiteral.render(s)
     }
 
-    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+    public func likePattern(_ value: String, match: LikeMatch) -> LikePattern? {
         likePatternWithEscapeClause(value, match: match)
     }
 

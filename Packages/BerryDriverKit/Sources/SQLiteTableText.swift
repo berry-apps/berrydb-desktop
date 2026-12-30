@@ -26,6 +26,21 @@ package struct SQLiteTableText: Sendable {
         package let extras: [String]
         package let isAutoincrement: Bool
         fileprivate let isDescendingColumn: Bool
+
+        /// Whether the index of the key has the rows in the order of its
+        /// columns.
+        package var isInOrder: Bool { SQLiteTableText.isInOrder(columns: columns.count, options: extras) }
+    }
+
+    /// Whether an index over so many columns has the rows in their order,
+    /// forward or backward. Not when it mixes ascending and descending, nor
+    /// when it names a collation, which can be another one than that of the
+    /// column. `options` are what is written behind the columns, for those
+    /// that have something there.
+    package static func isInOrder(columns: Int, options: [String]) -> Bool {
+        let words = options.map { $0.uppercased().split(separator: " ") }
+        let descending = words.filter { $0.last == "DESC" }.count
+        return (descending == 0 || descending == columns) && !words.contains { $0.first == "COLLATE" }
     }
 
     private let start: String

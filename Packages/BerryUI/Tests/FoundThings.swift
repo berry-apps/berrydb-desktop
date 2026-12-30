@@ -64,18 +64,44 @@ enum FoundThings {
         return FindingsReport.Item(finding: finding, answer: answer)
     }
 
+    /// What `Ann` said `column` of a table refers to, or does not.
+    static func decision(_ name: String, _ column: String, _ target: String, confirmed: Bool) -> SchemaAnnotation {
+        SchemaAnnotation(
+            place: place(name, column), field: confirmed ? .refersTo : .refersNotTo, value: "shop.\(target) (id)",
+            state: confirmed ? .confirmed : .dismissed, source: .person, author: "Ann", changedAt: day
+        )
+    }
+
+    static func decided(_ entries: [SchemaAnnotation], in schema: SchemaSnapshot) -> DecidedRelationships {
+        DecidedRelationships(RelationshipDecisions(entries, engine: schema.engine, collation: nil), in: schema)
+    }
+
+    /// `customers`, and `orders` with a column for it.
+    static let shop: SchemaSnapshot = {
+        typealias Column = SchemaDefinition.Column
+        func object(_ name: String, _ columns: [Column]) -> SchemaSnapshot.Object {
+            SchemaSnapshot.Object(key: table(name), definition: SchemaDefinition(columns: columns, indexes: []), rules: TableRules())
+        }
+        let id = Column(name: "id", type: "integer", nullable: false, defaultValue: nil, primaryKey: true)
+        let customer = Column(name: "customer", type: "integer", nullable: true, defaultValue: nil, primaryKey: false)
+        return SchemaSnapshot(
+            engine: .postgres, version: "17", readAt: day, schemas: ["shop"],
+            objects: [object("customers", [id]), object("orders", [id, customer])], facts: CatalogFacts(database: "shop", collation: nil, seesEverything: true)
+        )
+    }()
+
     static let checks = Finding.Group.allCases.flatMap(\.checks)
 
     /// All checks ran but for those in `gaps` that name no number of tables.
     static func report(
         _ items: [FindingsReport.Item], pending: [Finding.Check] = [], gaps: [FindingGap] = [],
         noLongerFound: [(entry: SchemaAnnotation, candidate: Finding?)] = [], waiting: IndexesWaiting? = nil, statistics: Date? = day,
-        seesEverything: Bool? = nil, schemas: [String]? = nil
+        seesEverything: Bool? = nil, schemas: [String]? = nil, decided: Int = 0, relationships: DecidedRelationships? = nil
     ) -> FindingsReport {
         let left = Set(pending).union(gaps.filter { $0.tables == nil }.map(\.check))
         return FindingsReport(
             items: items, ran: checks.filter { !left.contains($0) }, pending: pending, gaps: gaps, noLongerFound: noLongerFound,
-            waiting: waiting, schemaReadAt: day, statisticsReadAt: statistics, seesEverything: seesEverything, schemas: schemas
+            decided: decided, relationships: relationships, waiting: waiting, schemaReadAt: day, statisticsReadAt: statistics, seesEverything: seesEverything, schemas: schemas
         )
     }
 

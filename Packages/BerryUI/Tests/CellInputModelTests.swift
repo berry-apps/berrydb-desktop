@@ -22,9 +22,13 @@ struct CellInputModelTests {
         }
 
         func model(
-            _ input: CellInput, _ opened: String?, isUnset: Bool = false, takesNull: Bool = true, defaultName: String? = nil
+            _ input: CellInput, _ opened: String?, isUnset: Bool = false, takesNull: Bool = true, defaultName: String? = nil,
+            typed: String? = nil, offered: [String] = [], isBlankFilled: Bool = false
         ) -> CellInputModel {
-            CellInputModel(column: "c", input: input, opened: opened, isUnset: isUnset, takesNull: takesNull, defaultName: defaultName) {
+            CellInputModel(
+                column: "c", input: input, opened: opened, isUnset: isUnset, takesNull: takesNull, defaultName: defaultName,
+                typed: typed, offered: offered, isBlankFilled: isBlankFilled
+            ) {
                 self.all.append($0)
                 return self.refusal
             }
@@ -83,6 +87,95 @@ struct CellInputModelTests {
         #expect(model.choices.isEmpty && !model.accept())
         model.search = ""
         #expect(model.marked == 2 && model.accept() && answers.all.count == 1)
+    }
+
+    // MARK: Values of a check
+
+    @Test func theValuesOfACheckAreBelowTheText() {
+        let answers = Answers()
+        let model = answers.model(.text, "open", defaultName: "DEFAULT", offered: ["new", "open"])
+        #expect(model.choices.map(\.label) == ["new", "open", "NULL", "DEFAULT"] && model.marked == 1)
+        #expect(model.isList && model.hasTextAndList && !model.isSearchable && model.text == "open")
+        #expect(model.accept() && model.finish() && answers.all.isEmpty)
+        model.move(by: -1)
+        #expect(model.text == "new" && model.marked == 0 && model.accept() && answers.all == [.text("new")])
+        let strict = answers.model(.text, nil, takesNull: false, offered: ["new"])
+        #expect(strict.choices.map(\.label) == ["new"] && strict.marked == nil && strict.accept() && answers.all.count == 1)
+        #expect(!answers.model(.text, "open").isList)
+    }
+
+    /// Return takes the text and not the value that begins like it.
+    @Test func anotherValueCanStillBeTyped() {
+        let answers = Answers()
+        let model = answers.model(.text, "open", offered: ["new", "open"])
+        for text in ["ope", ""] {
+            model.text = text
+            #expect(model.marked == nil && model.choices.count == 3 && model.hasChanges && model.accept() && model.finish())
+            #expect(answers.all == [.text(text), .text(text)])
+            answers.all = []
+        }
+        model.text = "new"
+        #expect(model.marked == 0 && model.accept() && answers.all == [.text("new")])
+        answers.refusal = "refused"
+        model.text = "x"
+        #expect(!model.accept() && model.problem == "refused")
+        let again = answers.model(.text, "open", typed: "x", offered: ["new", "open"])
+        #expect(again.text == "x" && again.marked == nil)
+    }
+
+    /// NULL is a line and no text. Only Return takes it.
+    @Test func nullStaysPossibleBesideTheValues() {
+        let answers = Answers()
+        let model = answers.model(.text, "open", offered: ["new", "open"])
+        model.text = "typed"
+        model.move(by: 9)
+        #expect(model.marked == 2 && model.text == "open" && model.finish() && answers.all.isEmpty)
+        #expect(model.accept() && answers.all == [.null])
+        let null = answers.model(.text, nil, offered: ["new"])
+        #expect(null.marked == 1 && null.text.isEmpty && null.accept() && answers.all.count == 1)
+    }
+
+    /// `char(8)` gives `open` back with four blanks.
+    @Test func aValueFilledUpWithBlanksIsInTheListOnce() {
+        let answers = Answers()
+        let model = answers.model(.text, "open    ", takesNull: false, offered: ["new", "open"], isBlankFilled: true)
+        #expect(model.choices.map(\.label) == ["new", "open"] && model.marked == 1 && model.text == "open")
+        #expect(model.accept() && model.finish() && answers.all.isEmpty)
+        model.text = "open "
+        #expect(model.marked == 1 && !model.hasChanges)
+        model.move(by: -1)
+        #expect(model.accept() && answers.all == [.text("new")])
+        // Elsewhere a blank makes another value.
+        let other = answers.model(.text, "open ", takesNull: false, offered: ["new", "open"])
+        #expect(other.choices.map(\.label) == ["new", "open", "open "] && other.marked == 2)
+    }
+
+    /// Above the first value the arrow key goes back to what was typed.
+    @Test func whatWasTypedComesBackFromTheList() {
+        let model = Answers().model(.text, "open", offered: ["new", "open"])
+        model.text = "ne"
+        model.move(by: 1)
+        #expect(model.text == "new" && model.marked == 0)
+        model.move(by: 1)
+        #expect(model.text == "open" && model.marked == 1)
+        model.move(by: -1)
+        model.move(by: -1)
+        #expect(model.text == "ne" && model.marked == nil && model.hasChanges)
+        // What was typed later takes its place.
+        model.move(by: 1)
+        model.text = "open"
+        model.move(by: -1)
+        model.move(by: -1)
+        #expect(model.text == "new" && model.marked == 0)
+    }
+
+    /// `numeric(5,2)` shows 1 as `1.00`.
+    @Test func aNumberIsFoundInTheListHoweverItIsWritten() {
+        let answers = Answers()
+        let model = answers.model(Self.input("numeric(5,2)"), "1.00", takesNull: false, offered: ["1", "2.5"])
+        #expect(model.choices.map(\.label) == ["1.00", "2.5"] && model.marked == 0)
+        let other = answers.model(Self.input("numeric(5,2)"), "3.00", takesNull: false, offered: ["1", "2.5"])
+        #expect(other.choices.map(\.label) == ["1", "2.5", "3.00"] && other.marked == 2)
     }
 
     // MARK: Text and calendar
@@ -270,6 +363,24 @@ struct CellInputModelTests {
             #expect(grid.displayValue(row: 0, column: 1) == nil && grid.editError == CellInput.Refusal.empty.message(for: ""))
             grid.stageEdit(row: 0, column: 4, text: "")
             #expect(grid.displayValue(row: 0, column: 4) == .text(""))
+        }
+    }
+
+    /// From the check in the file to the cell, which then has an input.
+    @Test func aCellOffersTheValuesOfItsCheck() async throws {
+        try await SQLiteGridFixture.with([
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, state TEXT CHECK (state IN ('new', 'open')), note TEXT CHECK (length(note) < 9))",
+            "INSERT INTO t VALUES (1, 'new', 'a')",
+        ]) { fixture in
+            let grid = try await fixture.openTable()
+            try await GridWindow.show(grid) { _, table in
+                let state = try open(table, 0, 1)
+                #expect(state.model.choices.map(\.label) == ["new", "open", "NULL"])
+                state.model.text = "other"
+                #expect(state.handle(36) && grid.displayValue(row: 0, column: 1) == .text("other"))
+                try openText(table, 0, 2)
+                #expect(CellInputPopover.open == nil)
+            }
         }
     }
 
@@ -473,14 +584,19 @@ struct CellInputPictures {
     }
 
     private func model(
-        _ input: CellInput, _ opened: String?, defaultName: String? = nil, typed: String? = nil, problem: String? = nil
+        _ input: CellInput, _ opened: String?, defaultName: String? = nil, typed: String? = nil, problem: String? = nil, offered: [String] = []
     ) -> CellInputModel {
-        CellInputModel(column: "delivered_at", input: input, opened: opened, takesNull: true, defaultName: defaultName, typed: typed, problem: problem) { _ in nil }
+        CellInputModel(
+            column: "delivered_at", input: input, opened: opened, takesNull: true, defaultName: defaultName, typed: typed, problem: problem,
+            offered: offered
+        ) { _ in nil }
     }
 
     @Test func states() async throws {
         try await write("boolean", height: 140, model(.boolean, "true"))
         try await write("choice", height: 320, model(.choice((1...30).map { "STATE_\($0)" }), "STATE_4", defaultName: L("Use DEFAULT")))
+        try await write("check", height: 220, model(.text, "open", defaultName: L("Use DEFAULT"), offered: ["new", "open", "closed"]))
+        try await write("check-typed", height: 200, model(.text, "open", typed: "on hold", offered: ["new", "open", "closed"]))
         try await write("unlisted", height: 160, model(.choice(["sad", "ok"]), ""))
         let moment = CellInput(catalogType: "timestamp with time zone", driver: .postgres)
         let local = CellInput(catalogType: "timestamp without time zone", driver: .postgres)
@@ -514,10 +630,17 @@ struct CellInputPictures {
         let names = ["Anna Nguyen", "Bert de Vries", "Cléo Martin", "Dương Thị Quỳnh Hoa of the long names", "Eve"]
         let rows = names.enumerated().map { ReferencedTable.Row(key: [.int(Int64(48_211 + $0.offset))], shown: [.text($0.element), .text("person\($0.offset)@example.com")]) }
         typealias Answer = @MainActor () async throws -> ReferencedTable.Page
-        func show(_ name: String, height: CGFloat, search: String = "", hasTransaction: Bool = false, _ answer: @escaping Answer) async throws {
+        func show(
+            _ name: String, height: CGFloat, search: String = "", hasTransaction: Bool = false, key: ReferencedTable.Page? = nil,
+            _ answer: @escaping Answer
+        ) async throws {
             let source = ReferenceSource(
-                tableName: "customers", table: { table }, rows: { _, _, _, _ in try await answer() }, chosenColumns: { _ in nil },
-                choose: { _, _ in }, hasOpenTransaction: { hasTransaction }, pause: .zero
+                tableName: "customers", table: { table },
+                rows: { _, _, _, _, news in
+                    if let key { await news.keyFound(key) }
+                    return try await answer()
+                },
+                chosenColumns: { _ in nil }, choose: { _, _ in }, hasOpenTransaction: { hasTransaction }, pause: .zero
             )
             let input = ColumnInput(catalogType: "bigint", driver: .postgres, isNullable: true)
             let model = CellInputModel(
@@ -537,5 +660,11 @@ struct CellInputPictures {
             try await Task.sleep(for: .seconds(3_600))
             return ReferencedTable.Page()
         }
+        let found = ReferencedTable.Page(rows: Array(rows.prefix(1)), exactCount: 1)
+        try await show("key-before-names", height: 200, search: "48211", key: found) {
+            try await Task.sleep(for: .seconds(3_600))
+            return ReferencedTable.Page()
+        }
+        try await show("key-without-names", height: 220, search: "48211", key: found) { throw SidePlanRefused.noConnection }
     }
 }

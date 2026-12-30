@@ -2,11 +2,13 @@ import AppKit
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryStore
 import SwiftUI
 import Testing
 
 @testable import BerryCore
 @testable import BerryDiagram
+@testable import BerryGraph
 @testable import BerryUI
 
 /// Every state of the diagram tab, for a person to look at.
@@ -190,10 +192,11 @@ struct DiagramPictures {
     /// The shop without a key: what is likely, one line selected, far away,
     /// nothing found, and the pictures that leave the app.
     @Test func likely() async throws {
-        let joins = [DiagramJoin(
+        let join = DiagramJoin(
             .init(table: TableRef(database: "public", name: "order_items"), column: "order_id"),
             .init(table: TableRef(database: "public", name: "orders"), column: "id")
-        ): 14]
+        )
+        let joins: [Set<DiagramJoin>: [Int]] = [[join]: Array(0..<14)]
         func tab(_ tables: [TableDetail], _ keys: [ForeignKeyConstraint], logs: Bool = true) async throws -> DiagramTabState {
             let loader = DiagramLoader(
                 .schema("public", name: "public", catalog: nil), session: Server(tables: tables, keys: keys).session(),
@@ -231,6 +234,82 @@ struct DiagramPictures {
             try picture.copy().pdf?.write(to: folder.appendingPathComponent("likely-file.pdf"))
             try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("likely-file.svg"))
         }
+    }
+
+    /// The panel of a dashed line: before the rows were read, with what was
+    /// counted, confirmed, and beside a decision that has lost its target. Then
+    /// with a check of the rows in it.
+    @Test func relationships() async throws {
+        let stand = ReadingStand()
+        let (customers, orders) = (TableRef(database: "shop", name: "customers"), TableRef(database: "shop", name: "orders"))
+        let join = DiagramJoin(.init(table: orders, column: "customer"), .init(table: customers, column: "id"))
+        let joins: [Set<DiagramJoin>: [Int]] = [[join]: Array(0..<14)]
+        let tables = [Server.table("customers", schema: "shop", columns: ["id"]), Server.table("orders", schema: "shop", columns: ["id", "customer"])]
+        @MainActor func tab(_ entries: [SchemaAnnotation]) async throws -> (DiagramTabState, RelationshipRowsModel, DiagramRelationship) {
+            let decisions = DiagramDecisions(
+                decisions: RelationshipDecisions(entries, engine: .postgres, collation: nil), schema: FoundThings.shop, engine: .postgres
+            )
+            let rows = RelationshipRowsModel(
+                canRead: { true }, newReading: { reading, _ in stand.model(of: reading.table, reading.measures) }, dialect: { TestSQLDialect() }
+            )
+            let loader = DiagramLoader(
+                .schema("shop", name: "shop", catalog: nil), session: Server(tables: tables, keys: []).session(),
+                reader: DiagramReader(connections: Server.connections(), limit: .seconds(600))
+            )
+            let state = DiagramTabState(
+                loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(),
+                relationships: DiagramRelationships(
+                    editor: FindingAnswerEditor(work: FindingAnswerEditor.Work()), rows: rows, revision: { 0 }, read: { _ in decisions },
+                    readRows: { place, schema in place.rows(in: schema) }
+                ),
+                joinReader: { Server.joinReader(joins) }
+            )
+            state.load()
+            try await Server.wait { state.canChange }
+            state.toggleLikely()
+            try await Server.wait { state.showsLikely && state.canChange }
+            let line = try #require(state.reading?.model.guesses.first)
+            state.selection = .keys([line.id])
+            return (state, rows, line)
+        }
+        @MainActor func picture(_ state: DiagramTabState, _ name: String) async throws {
+            try await self.write(state, name, size: CGSize(width: 1000, height: 560))
+            try await self.write(state, name + "-narrow", size: CGSize(width: 480, height: 560))
+        }
+        @MainActor func write(_ name: String, _ entries: [SchemaAnnotation] = [], isMeasured: Bool = false) async throws {
+            let (state, rows, line) = try await tab(entries), subject = try #require(RelationshipSubject(line.constraint))
+            if isMeasured {
+                rows.known.note(
+                    RelationshipCheck(
+                        key: line.constraint, rows: 9_120, empty: 210, withoutParent: 3, declaration: .notDeclared,
+                        evidence: Evidence(count: .exact, source: .query, readAt: ReadingStand.day, rowsRead: 9_120)
+                    ),
+                    of: subject
+                )
+            }
+            try await picture(state, name)
+        }
+        let confirmed = FoundThings.decision("orders", "customer", "customers", confirmed: true)
+        try await write("relationship")
+        try await write("relationship-measured", isMeasured: true)
+        try await write("relationship-confirmed", [confirmed])
+        try await write("relationship-confirmed-measured", [confirmed], isMeasured: true)
+        try await write("relationship-unsettled", [FoundThings.decision("orders", "customer", "clients", confirmed: true)])
+
+        let (state, rows, line) = try await tab([]), subject = try #require(RelationshipSubject(line.constraint))
+        let place = RelationshipPlace.columns(subject)
+        rows.openCheck(place, try #require(place.rows(in: FoundThings.shop)))
+        let reading = try #require(rows.open?.reading)
+        reading.load()
+        await reading.settle()
+        try await picture(state, "relationship-check-panel")
+        reading.start()
+        stand.give(ReadingStand.check(reading.reading, rows: 640_000, withoutParent: 2))
+        try await until { await reading.result != nil }
+        try await picture(state, "relationship-check-running")
+        stand.give(ReadingStand.check(reading.reading, rows: 1_290_412, withoutParent: 3, .finished))
+        await reading.settle()
+        try await picture(state, "relationship-check-finished")
     }
 
     /// A diagram that is kept, with areas and notes, and what is said of it.

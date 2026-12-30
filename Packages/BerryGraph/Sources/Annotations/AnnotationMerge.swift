@@ -8,12 +8,16 @@ import Foundation
 ///
 /// A text that a person confirmed, or dismissed a finding with, wins over a
 /// suggested one. Of two suggestions, or of two texts of people with one value
-/// and one state, the later stays. Two people who wrote different values, or of
-/// whom one confirmed and one dismissed, are a conflict, whichever is later:
-/// the clocks of two computers do not say who is right. An entry in a state of
-/// a later version is added, and never replaces one or is replaced. Where both
-/// have the same value, the one that stays also gets what a later version added
-/// to the other.
+/// or target and one state, the later stays. Two people who wrote different
+/// values, or of whom one confirmed and one dismissed, are a conflict,
+/// whichever is later: the clocks of two computers do not say who is right. The
+/// targets that a column does not refer to are a list, so of two people both
+/// lists are kept as one, and it is a conflict only when that is too long. That
+/// is so too when such a list is in doubt, and so are its targets then. A
+/// suggestion that is of no person does not replace such a list. An
+/// entry in a state of a later version is added, and never replaces one or is
+/// replaced. Where both have the same value, the one that stays also gets what
+/// a later version added to the other.
 public struct AnnotationMerge: Sendable {
     public struct Conflict: Sendable, Identifiable {
         public struct ID: Sendable, Hashable {
@@ -76,12 +80,14 @@ public struct AnnotationMerge: Sendable {
             }
             let own = mine[match]
             let other = entry.moved(to: own.place)
-            let decision = Self.decision(own, other)
-            guard decision != .ask else {
+            let areLists = own.value != other.value && Self.isListOfAPerson(own) && Self.isListOfAPerson(other)
+            let decision = areLists ? .ask : Self.decision(own, other, by: rule)
+            let joined = areLists ? Self.joined(own, other, by: rule) : nil
+            guard decision != .ask || joined != nil else {
                 conflicts.append(Conflict(mine: own, theirs: other))
                 continue
             }
-            var result = decision == .take ? other : own
+            var result = joined ?? (decision == .take ? other : own)
             if Self.isKnown(own), Self.isKnown(other) { result.keepUnknownKeys(of: decision == .take ? own : other) }
             if result == own {
                 unchanged += 1
@@ -102,11 +108,48 @@ public struct AnnotationMerge: Sendable {
 
     private static func isKnown(_ entry: SchemaAnnotation) -> Bool { entry.state == .suggested || entry.state.isOfAPerson }
 
-    private static func decision(_ mine: SchemaAnnotation, _ theirs: SchemaAnnotation) -> Decision {
+    private static func decision(_ mine: SchemaAnnotation, _ theirs: SchemaAnnotation, by rule: NameRule) -> Decision {
         guard isKnown(mine), isKnown(theirs) else { return .keep }
+        // Also a list in doubt, which a person still has to decide.
+        if isListOfAPerson(mine), isSuggestionOfNobody(theirs) { return .keep }
+        if isListOfAPerson(theirs), isSuggestionOfNobody(mine) { return .take }
         guard mine.state.isOfAPerson == theirs.state.isOfAPerson else { return theirs.state.isOfAPerson ? .take : .keep }
-        if mine.state.isOfAPerson, mine.value != theirs.value || mine.state != theirs.state { return .ask }
+        let isSame = mine.value == theirs.value
+            || (mine.field == .refersTo && RelationshipTarget.isSame(mine.value, theirs.value, by: rule))
+        if mine.state.isOfAPerson, !isSame || mine.state != theirs.state { return .ask }
         return theirs.changedAt > mine.changedAt ? .take : .keep
+    }
+
+    /// Whether it has the targets that a person ruled out, also when they are
+    /// in doubt.
+    private static func isListOfAPerson(_ entry: SchemaAnnotation) -> Bool {
+        entry.field == .refersNotTo && entry.source == .person && (entry.state == .dismissed || entry.state == .suggested)
+    }
+
+    private static func isSuggestionOfNobody(_ entry: SchemaAnnotation) -> Bool { entry.state == .suggested && entry.source != .person }
+
+    /// Everything that two people ruled out as a target of one column, nil when
+    /// it does not fit into one entry. When one list alone is in doubt, its
+    /// targets stay so, and the entry is that of the other person. Otherwise
+    /// the entry is of the one who has it all, or else of the later one. It has
+    /// nothing that a later version added, which was about another list.
+    private static func joined(_ mine: SchemaAnnotation, _ theirs: SchemaAnnotation, by rule: NameRule) -> SchemaAnnotation? {
+        typealias Line = RelationshipTarget.Line
+        let isDecided = mine.state == .dismissed || theirs.state == .dismissed
+        func lines(_ entry: SchemaAnnotation) -> [Line] { isDecided ? Line.all(of: entry) : Line.all(in: entry.value) }
+        func list(_ lines: [Line]) -> String { RelationshipTarget.list(lines, by: rule) }
+        let (own, others) = (lines(mine), lines(theirs))
+        func canStay(_ entry: SchemaAnnotation) -> Bool { !isDecided || entry.state == .dismissed }
+        let settled = RelationshipTarget.settled
+        let all = list(settled(own, others, rule) + settled(others, own, rule))
+        if canStay(mine), all == list(own) { return mine }
+        if canStay(theirs), all == list(others) { return theirs }
+        guard all.unicodeScalars.count <= mine.field.longest else { return nil }
+        let isTheirs = mine.state == theirs.state ? theirs.changedAt > mine.changedAt : theirs.state == .dismissed
+        var joined = isTheirs ? theirs : mine
+        joined.value = all
+        joined.more = nil
+        return joined
     }
 
     /// How many entries `apply` would save.

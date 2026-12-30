@@ -2,8 +2,21 @@ import BerryGraph
 import BerryStore
 import SwiftUI
 
-/// What to ask about a finding, what a person wrote about it, and the ways to
-/// write, keep and remove that.
+/// What to ask about a finding.
+struct FindingQuestion: View {
+    let item: FindingsReport.Item
+    let editor: FindingAnswerEditor
+
+    var body: some View {
+        // A reason to set it aside would read as the answer.
+        if editor.draft?.row != .finding(item.id) || editor.draft?.setsAside == false {
+            Text(verbatim: FindingWords.question(item.finding.check)).fontWeight(.medium)
+        }
+    }
+}
+
+/// What a person wrote about a finding, and the ways to write, keep and remove
+/// that.
 struct FindingAnswerView: View {
     let item: FindingsReport.Item
     let model: FindingsModel
@@ -13,10 +26,6 @@ struct FindingAnswerView: View {
     private var editor: FindingAnswerEditor { model.answers }
 
     var body: some View {
-        // A reason to set it aside would read as the answer.
-        if editor.draft?.row != .finding(item.id) || editor.draft?.setsAside == false {
-            Text(verbatim: FindingWords.question(item.finding.check)).fontWeight(.medium)
-        }
         if editor.draft?.row == .finding(item.id) {
             FindingAnswerField(editor: editor)
         } else {
@@ -52,17 +61,27 @@ struct FindingActions: View {
                 button(FindingsText.keep(item)) { editor.keep(item) }
                     .help(L("The text stays, for what the database has now"))
             }
-            button(FindingsText.answer(item)) { model.write(about: [item], setsAside: false) }
-            if status == .answered, !isMenu {
-                Menu(L("More Actions")) { others }
-                    .fixedSize()
-                    .accessibilityLabel(L("More Actions") + ": " + FindingWords.title(item.finding))
+            // Of a likely relationship a decision is asked for, and a text is
+            // the exception.
+            let isDecision = item.answer == nil && RelationshipSubject(item.finding) != nil
+            if isMenu || !isDecision { answer }
+            if status == .answered || isDecision, !isMenu {
+                Menu(L("More Actions")) {
+                    if isDecision { answer }
+                    others
+                }
+                .fixedSize()
+                .accessibilityLabel(L("More Actions") + ": " + FindingWords.title(item.finding))
             } else {
                 others
             }
             if isMenu, let offer = model.offers[item.id] { MoveAnswerButton(offer: offer, finding: item.finding, editor: editor) }
         }
         .disabled(editor.isSaving)
+    }
+
+    private var answer: some View {
+        button(FindingsText.answer(item)) { model.write(about: [item], setsAside: false) }
     }
 
     @ViewBuilder private var others: some View {

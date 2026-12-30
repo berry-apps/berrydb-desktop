@@ -65,7 +65,7 @@ public struct TestSQLDialect: SQLDialect {
 
     public func plainQuotedString(_ s: String) -> String { stringLiteral(s) }
 
-    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+    public func likePattern(_ value: String, match: LikeMatch) -> LikePattern? {
         likePatternWithEscapeClause(value, match: match)
     }
 

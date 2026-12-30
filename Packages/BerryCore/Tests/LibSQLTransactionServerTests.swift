@@ -9,7 +9,7 @@ import os
 
 /// The user's transaction on a real sqld, which reports its state with every
 /// answer inside one.
-@Suite("Manual transaction on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .timeLimit(.minutes(1)))
+@Suite("Manual transaction on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL, .timeLimit(.minutes(1)))
 @MainActor
 struct LibSQLTransactionServerTests {
     private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
@@ -89,6 +89,32 @@ struct LibSQLTransactionServerTests {
             #expect(ended?.isStopByServer == true)
             try await send("ROLLBACK", on: session)
             #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(2)]])
+        }
+    }
+
+    /// The count before an import has no limit in a transaction, which would
+    /// be gone with a request that is given up.
+    @Test func theTransactionSurvivesTheCountBeforeAnImport() async throws {
+        try await withTable { session, table in
+            let view = table + "_many", many = 2_000_000
+            _ = try await rows("""
+                CREATE VIEW \(view) AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT \(many)) SELECT i FROM n
+                """, on: session)
+            var failure: (any Error)?
+            do {
+                let stopped = try await QueryService.count(of: TableRef(name: view), on: session, within: .milliseconds(1))
+                #expect(stopped == nil)
+                let transaction = TransactionController(session: session)
+                #expect(await transaction.begin(session: session))
+                _ = try await rows("INSERT INTO \(table) (id) VALUES (1)", on: session)
+                let counted = try await QueryService.count(of: TableRef(name: view), on: session, within: .milliseconds(1))
+                #expect(counted == many)
+                #expect(await transaction.commit(session: session))
+                #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
+            } catch { failure = error }
+            _ = try? await rows("ROLLBACK", on: session)
+            _ = try? await rows("DROP VIEW \(view)", on: session)
+            if let failure { throw failure }
         }
     }
 

@@ -141,6 +141,8 @@ struct OwnServerSessionsTests {
         #expect(SideConnectionPurpose.diagram.ownRole == .diagram)
         #expect(SideConnectionPurpose.aiReadOnly.applicationName == "BerryDB AI (read-only)")
         #expect(SideConnectionPurpose.monitor.ownRole == .monitor)
+        #expect(SideConnectionPurpose.reading.applicationName == "BerryDB reading")
+        #expect(SideConnectionPurpose.reading.ownRole == .reading)
     }
 
     /// Every column the list names is read; a column the engine's list
@@ -285,7 +287,8 @@ struct OwnServerSessionsTests {
 
     /// What a statement of a person means follows the settings of its session.
     @Test(arguments: [
-        (.metadata, true), (.diagram, true), (.backup, true), (.main, false), (.plan, false), (.aiReadOnly, false), (.mcpRelay, false),
+        (.metadata, true), (.diagram, true), (.backup, true), (.main, false), (.plan, false), (.aiReadOnly, false), (.reading, false),
+        (.mcpRelay, false),
     ] as [(OwnSessionRole, Bool)])
     func onlyAConnectionThatReadsDefinitionsIsSetUpForThem(role: OwnSessionRole, isSetUp: Bool) async throws {
         let server = OwnConnectionServer()

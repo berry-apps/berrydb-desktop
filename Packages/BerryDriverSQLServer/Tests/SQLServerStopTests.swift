@@ -251,6 +251,19 @@ struct SQLServerStopTests {
         }
     }
 
+    @Test(arguments: TestServer.sqlServerFamily)
+    func onlyAnOpenTransactionUnderXactAbortIsLostOnStop(server: TestServer) async throws {
+        try await withTable(on: server) { connection, _, _ in
+            for (sql, isLost) in [
+                ("SET XACT_ABORT OFF; BEGIN TRANSACTION", false), ("SET XACT_ABORT ON", true), ("ROLLBACK", false),
+            ] {
+                try await rows(sql, on: connection)
+                let answer = await connection.losesTransactionOnStop()
+                #expect(answer == isLost, "\(sql)")
+            }
+        }
+    }
+
     /// The server can go on with a batch for hours and send small answers all
     /// the time, so that the interrupt handler is never called. Statements
     /// that are done leave a count, which must not pass for the end of the

@@ -186,6 +186,16 @@ struct MovedPlaceTests {
         try store.replaceSchemaStats(profileID: id, place: place, rows: [row], gaps: "[\(rows)]")
         try store.noteStatisticsFailure(profileID: id, place: place, at: day.addingTimeInterval(60), gaps: "[\(rows)]")
         try store.saveDailyReview(DailyReviewRecord(profileID: id, generatedAt: day, summaryJSON: "[\(rows)]", place: place))
+        try store.saveMeasurements([
+            MeasurementRecord(
+                profileID: id, placeFingerprint: place, table: "logs", measure: "rows", isWhole: true, readAt: day, value: rows,
+                evidenceJSON: "{}"
+            ),
+        ])
+    }
+
+    private func counted(_ store: BerryStore, at place: String) throws -> [Int64?] {
+        try store.measurements(profileID: file.id, catalog: nil, placeFingerprint: place).map(\.value)
     }
 
     private func makeStore() throws -> BerryStore {
@@ -223,6 +233,7 @@ struct MovedPlaceTests {
         try store.updateConnection(id: file.id, key: nil, isSamePlace: true) { $0.filePath = "/data/new.sqlite" }
 
         #expect(try days(store, at: new) == [7] && days(store, at: old).isEmpty)
+        #expect(try counted(store, at: new) == [7] && counted(store, at: old).isEmpty)
         #expect(try store.lastStatistics(profileID: file.id, place: new).rows.map(\.rows) == [7])
         #expect(try store.statisticsFailure(profileID: file.id, place: new)?.gaps == "[7]")
         #expect(try store.latestDailyReview(profileID: file.id, place: new)?.summaryJSON == "[7]")
@@ -241,6 +252,7 @@ struct MovedPlaceTests {
         try store.updateConnection(id: file.id, key: nil, isSamePlace: true) { $0.filePath = "/data/new.sqlite" }
 
         #expect(try days(store, at: new) == [5] && days(store, at: old) == [7])
+        #expect(try counted(store, at: new) == [5] && counted(store, at: old) == [7])
         #expect(try store.statisticsFailure(profileID: file.id, place: new)?.gaps == "[5]")
     }
 

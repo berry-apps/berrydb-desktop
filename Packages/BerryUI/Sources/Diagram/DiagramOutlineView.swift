@@ -263,7 +263,7 @@ struct DiagramOutlineView: View {
                 .truncationMode(.tail)
                 .foregroundStyle(.secondary)
             if let mark = key.mark { PlanSign(mark: mark) }
-            if key.isLikely { Text(verbatim: L("likely")).italic().foregroundStyle(.secondary).fixedSize() }
+            if let standing = DiagramText.standing(of: key) { Text(verbatim: standing).italic().foregroundStyle(.secondary).fixedSize() }
         }
         .font(.callout)
         .padding(.leading, 18)

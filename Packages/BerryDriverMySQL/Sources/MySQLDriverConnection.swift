@@ -2148,7 +2148,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 /// `executeReadOnly(_:timeout:)` or `executeReadOnly(_:parameters:timeout:)`
 /// only: a statement sent another way while a read-only transaction is open
 /// runs inside it, and its own COMMIT would end that transaction.
-extension MySQLDriverConnection: ReadOnlyExecuting {
+extension MySQLDriverConnection: ReadOnlyExecuting, ValueFormDeciding {
     /// Seconds a statement waits for a metadata lock, such as one held by an
     /// uncommitted ALTER of the user's, before it fails
     /// (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout).
@@ -2236,6 +2236,9 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         default: nil
         }
     }
+
+    /// By the session as `prepareReadOnly()` read it.
+    public func valueForm(literals: String) -> ValueForm { placeholderSession.valueForm(literals: literals) }
 
     public nonisolated func executeReadOnly(_ sql: String, timeout: Duration) -> AsyncThrowingStream<ResultEvent, Error> {
         executeReadOnly(sql, parameters: [], timeout: timeout)

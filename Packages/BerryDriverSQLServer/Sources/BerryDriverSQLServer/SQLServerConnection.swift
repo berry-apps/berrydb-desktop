@@ -95,8 +95,8 @@ private final class SQLServerSessionBox: @unchecked Sendable {
     }
 }
 
-public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, ParameterBinding {
+public actor SQLServerConnection: TransactionStateReporting, TransactionLosingOnStop, ServerSessionIdentifying,
+    DatabaseSwitching, AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, ParameterBinding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -1069,6 +1069,14 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         return count > 0 ? .open : .none
     }
 
+    // MARK: - TransactionLosingOnStop
+
+    /// Asks the server only when XACT_ABORT may be on, and waits for its turn
+    /// then, as `serverTransactionState` does.
+    public func losesTransactionOnStop() async -> Bool {
+        (try? await inTurn { try undoesTransactionOnStop($0) }) ?? true
+    }
+
     // MARK: - PlanCapturing
 
     /// The turn is held from the first batch to the last, and nothing in
@@ -1226,7 +1234,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// Whether a transaction is open that the server would roll back with a
     /// statement that is stopped. Asked only when XACT_ABORT may be on, and
-    /// right before a read of the catalog, which changes `@@ROWCOUNT` anyway.
+    /// right before a read of the app, which changes `@@ROWCOUNT` anyway.
     /// An answer that is not two numbers counts as yes.
     private func undoesTransactionOnStop(_ dbproc: OpaquePointer) throws -> Bool {
         guard mayAbortTransaction else { return false }

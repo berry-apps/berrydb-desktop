@@ -38,18 +38,20 @@ struct TrunkBuilder {
         var alone: [String: DiagramScene.Trunk] = [:]
         for (group, trunk) in zip(groups, built) {
             for route in group {
-                // Struck through where the shared line is.
-                let strikes = trunk.strikes.filter { $0.key == route.id }
-                alone[route.id] = TrunkBuilder([route], relationships, reaches).trunk(cutAt: [], strikes: strikes)
+                // Its signs are where they are on the shared line.
+                alone[route.id] = TrunkBuilder([route], relationships, reaches).trunk(
+                    cutAt: [], strikes: trunk.strikes.filter { $0.key == route.id }, confirmations: trunk.confirmations.filter { $0.key == route.id }
+                )
             }
         }
-        return (zip(built, gaps).map { $0.trunk(cutAt: $1, strikes: $0.strikes) }, alone)
+        return (zip(built, gaps).map { $0.trunk(cutAt: $1, strikes: $0.strikes, confirmations: $0.confirmations) }, alone)
     }
 
-    private func trunk(cutAt gaps: [Gap], strikes: [String: CGPoint]) -> DiagramScene.Trunk {
+    private func trunk(cutAt gaps: [Gap], strikes: [String: CGPoint], confirmations: [String: CGPoint]) -> DiagramScene.Trunk {
         DiagramScene.Trunk(
             bounds: bounds, strokes: strokes(cutAt: gaps), junctions: junctions, marks: marks,
-            strikes: strikes.values.sorted(by: Piece.isBefore), isDashed: isLikely
+            strikes: strikes.values.sorted(by: Piece.isBefore), isDashed: isLikely,
+            confirmations: confirmations.values.sorted(by: Piece.isBefore)
         )
     }
 
@@ -59,7 +61,7 @@ struct TrunkBuilder {
     /// It has no marks either: nothing is known of the numbers of rows.
     private let isLikely: Bool
     /// By relationship.
-    private var strikes: [String: CGPoint] = [:]
+    private var strikes: [String: CGPoint] = [:], confirmations: [String: CGPoint] = [:]
     /// Where the lines of the trunk end, turn or fork.
     private var nodes: Set<CGPoint> = []
     /// Where the branches of keys of several columns meet.
@@ -90,7 +92,8 @@ struct TrunkBuilder {
             strokes[index].startInset = inset(at: first, towards: strokes[index].points[1])
             strokes[index].endInset = inset(at: last, towards: strokes[index].points[strokes[index].points.count - 2])
         }
-        strikes = strikePlaces(of: routes) { relationships[$0.id]?.constraint.isEnforced == false }
+        strikes = signPlaces(of: routes) { relationships[$0.id]?.constraint.isEnforced == false }
+        confirmations = signPlaces(of: routes) { relationships[$0.id]?.isConfirmed == true }
     }
 
     // MARK: Marks
@@ -180,17 +183,17 @@ struct TrunkBuilder {
         }.map { points[$0] }
     }
 
-    /// For each route that `isStruck` holds for, the middle of the longest
+    /// For each route that `hasSign` holds for, the middle of the longest
     /// part that it has to itself and that is clear of the marks. Routes that
     /// run as one all the way, which only a crowded header has, share it.
-    private func strikePlaces(of routes: [DiagramRoute], where isStruck: (DiagramRoute) -> Bool) -> [String: CGPoint] {
-        guard routes.contains(where: isStruck) else { return [:] }
+    private func signPlaces(of routes: [DiagramRoute], where hasSign: (DiagramRoute) -> Bool) -> [String: CGPoint] {
+        guard routes.contains(where: hasSign) else { return [:] }
         let nodes = Set(routes.flatMap(\.points))
         let pieces = routes.map { Self.pieces(of: [$0.points], cutAt: nodes) }
         var uses: [Piece: Int] = [:]
         for piece in pieces.joined() { uses[piece, default: 0] += 1 }
         var places: [String: CGPoint] = [:]
-        for (route, pieces) in zip(routes, pieces) where isStruck(route) {
+        for (route, pieces) in zip(routes, pieces) where hasSign(route) {
             let fewest = pieces.compactMap { uses[$0] }.min()
             let own = pieces.filter { uses[$0] == fewest }.map(clearOfMarks)
             places[route.id] = own.max { ($0.length, $0.from.x, $0.from.y) < ($1.length, $1.from.x, $1.from.y) }?.middle

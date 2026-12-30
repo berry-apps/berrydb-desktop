@@ -18,10 +18,13 @@ import Foundation
 /// scripts them, so by default they answer what a server without them does.
 /// The server transaction state is `.unknown` until a test reports another,
 /// so by default it changes nothing a caller has read from the statements.
-/// The same holds for what a probe for that state finds, and it does not say
-/// which database is current until a test does or `setDatabase` succeeds.
+/// The same holds for what a probe for that state finds. A stopped statement
+/// costs no transaction, and parameters are taken, until a test says
+/// otherwise. It does not say which database is current until a test does or
+/// `setDatabase` succeeds.
 public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping,
-    TransactionStateReporting, TransactionStateProbing, CurrentDatabaseAnnouncing, ParameterBinding {
+    TransactionStateReporting, TransactionStateProbing, TransactionLosingOnStop, ValueFormDeciding,
+    CurrentDatabaseAnnouncing, ParameterBinding {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
         /// The statement equals the reply's text once runs of whitespace are
@@ -163,7 +166,10 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var transactionStateReads = 0
         private var probedState = ServerTransactionState.unknown
         private var probes = 0
+        private var losesOnStop = false
+        private var form = ValueForm.parameters
         private var cancels = 0
+        private var pinged = 0
         private var currentDatabase: String?
         private var closed = false
         private var usedReplies: Set<Int> = []
@@ -192,6 +198,9 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         var cancelRequests: Int { lock.withLock { cancels } }
         func requestCancel() { lock.withLock { cancels += 1 } }
 
+        var pings: Int { lock.withLock { pinged } }
+        func ping() { lock.withLock { pinged += 1 } }
+
         var serverTransactionStateReads: Int { lock.withLock { transactionStateReads } }
 
         func readServerTransactionState() -> ServerTransactionState {
@@ -207,6 +216,16 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         }
 
         var transactionStateProbes: Int { lock.withLock { probes } }
+
+        var valueForm: ValueForm {
+            get { lock.withLock { form } }
+            set { lock.withLock { form = newValue } }
+        }
+
+        var losesTransactionOnStop: Bool {
+            get { lock.withLock { losesOnStop } }
+            set { lock.withLock { losesOnStop = newValue } }
+        }
 
         func probeTransactionState() -> ServerTransactionState {
             lock.withLock {
@@ -301,6 +320,8 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     /// How many times `cancelCurrentQuery()` was called.
     public nonisolated var cancelRequests: Int { state.cancelRequests }
+    /// How often `ping()` was asked.
+    public nonisolated var pings: Int { state.pings }
 
     public nonisolated var isClosed: Bool { state.isClosed }
 
@@ -337,7 +358,10 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
             ))
         }
     }
-    public func ping() async -> Bool { true }
+    public func ping() async -> Bool {
+        state.ping()
+        return true
+    }
     public func close() async { state.close() }
 
     // MARK: StatementBoundingConnection
@@ -405,6 +429,20 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     public func probeTransactionState() async -> ServerTransactionState {
         state.probeTransactionState()
     }
+
+    // MARK: TransactionLosingOnStop
+
+    /// Sets what `losesTransactionOnStop()` answers from now on.
+    public func reportTransactionLossOnStop(_ isLost: Bool) { state.losesTransactionOnStop = isLost }
+
+    public func losesTransactionOnStop() async -> Bool { state.losesTransactionOnStop }
+
+    // MARK: ValueFormDeciding
+
+    /// Sets what `valueForm(literals:)` answers from now on.
+    public func reportValueForm(_ form: ValueForm) { state.valueForm = form }
+
+    public func valueForm(literals: String) async -> ValueForm { state.valueForm }
 
     // MARK: Running a statement
 

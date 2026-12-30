@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Foundation
 import Synchronization
+import os
 
 /// The app's single SQL execution path — grid, editor,
 /// designer, import, and the future AI agent all go through here, so
@@ -266,16 +267,52 @@ public enum QueryService {
         )
     }
 
+    /// How long the count before an import may take.
+    static let countLimit: Duration = .seconds(5)
+
     /// The rows of `table`, counted as `contents(of:on:)` looks for one. Nil
-    /// when the server refuses to.
-    private static func count(of table: TableRef, on session: Session) async throws -> Int? {
+    /// when the server refuses to, and when it has not answered within
+    /// `limit`. The count is then ended on the server, and the savepoint keeps
+    /// the open transaction: PostgreSQL runs nothing more in one whose
+    /// statement was ended
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+    ///
+    /// Where the transaction would be lost with the count
+    /// (`TransactionLosingOnStop`), `limit` does not hold and the count is
+    /// waited for. Throws when the transaction was lost all the same.
+    static func count(of table: TableRef, on session: Session, within limit: Duration = countLimit) async throws -> Int? {
         var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
         options.joinsOnly = true
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let mustFinish = OSAllocatedUnfairLock(initialState: false)
         do {
-            return try await TransactionScope.run(on: session, options: options) { runner -> (Int, TransactionScope.End) in
-                (try await runner.number("SELECT COUNT(*) FROM \(session.dialect.qualifiedName(of: table))"), .commit)
+            return try await TransactionScope.run(on: session, options: options) { _ -> (Int?, TransactionScope.End) in
+                let run = StatementRun()
+                let losesTransaction = await session.losesTransactionOnStop()
+                mustFinish.withLock { $0 = losesTransaction }
+                // Starts here, since the scope may have waited for its turn.
+                let timer = Task {
+                    guard !losesTransaction else { return }
+                    try await sleep(for: limit)
+                    isOver.withLock { $0 = true }
+                    _ = run.stop()
+                }
+                defer { timer.cancel() }
+                var found: Int?
+                let sql = "SELECT COUNT(*) FROM \(session.dialect.qualifiedName(of: table))"
+                for try await event in execute(sql, on: session, autoLimit: nil, recordHistory: false, run: run) {
+                    if case .rows(let rows) = event, case .int(let number)? = rows.first?.first { found = Int(number) }
+                }
+                return (found, .commit)
             }.value
-        } catch DriverError.queryFailed {
+        } catch let error where !Task.isCancelled && error.isCancellation && isOver.withLock({ $0 }) {
+            return nil
+        } catch DriverError.queryFailed(let message, let code, let fields) {
+            // A refusal leaves the transaction open. A request of libSQL that
+            // got no answer does not, and its error says so.
+            if mustFinish.withLock({ $0 }), await !session.losesTransactionOnStop() {
+                throw DriverError.queryFailed(message: message, code: code, fields: fields)
+            }
             return nil
         }
     }

@@ -590,7 +590,7 @@ public actor ReadOnlyConnections {
 /// can end it through the driver's own cancel path, which stops a statement
 /// still waiting for the connection's turn before it runs and cancels the
 /// one running on the server.
-actor PooledReadOnlyConnection: ReadOnlyExecuting {
+actor PooledReadOnlyConnection: ReadOnlyExecuting, ValueFormDeciding {
     nonisolated let id: UUID
     nonisolated let base: any ReadOnlyExecuting
     private nonisolated let statements = RunningStatements()
@@ -641,6 +641,10 @@ actor PooledReadOnlyConnection: ReadOnlyExecuting {
 
     /// The pool set the connection up before handing it out.
     func prepareReadOnly() async throws {}
+
+    func valueForm(literals: String) async -> ValueForm {
+        await (base as? any ValueFormDeciding)?.valueForm(literals: literals) ?? .parameters
+    }
 
     nonisolated func cancelCurrentQuery() {
         statements.cancelRunning()

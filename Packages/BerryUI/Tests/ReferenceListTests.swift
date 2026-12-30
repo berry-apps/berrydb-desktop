@@ -12,10 +12,13 @@ import Testing
 @MainActor
 private final class HeldSearches {
     private(set) var asked: [(text: String, shown: [String])] = []
+    /// Of the last search.
+    private(set) var news: ReferenceNews?
     private var waiting: [CheckedContinuation<ReferencedTable.Page, any Error>] = []
 
-    func search(_ text: String, _ shown: [String]) async throws -> ReferencedTable.Page {
+    func search(_ text: String, _ shown: [String], _ news: ReferenceNews) async throws -> ReferencedTable.Page {
         asked.append((text, shown))
+        self.news = news
         return try await withCheckedThrowingContinuation { waiting.append($0) }
     }
 
@@ -56,6 +59,7 @@ struct ReferenceListTests {
     private final class Staged {
         var answers: [CellInputModel.Answer] = []
         var chosen: [[String]] = []
+        var closes = 0
     }
 
     private func open(
@@ -64,9 +68,9 @@ struct ReferenceListTests {
         let searches = HeldSearches(), staged = Staged()
         let table = try Self.table(columns)
         let source = ReferenceSource(
-            tableName: "tenants", table: { table }, rows: { _, text, _, shown in try await searches.search(text, shown) },
+            tableName: "tenants", table: { table }, rows: { _, text, _, shown, news in try await searches.search(text, shown, news) },
             chosenColumns: { _ in nil }, choose: { staged.chosen.append($1) }, hasOpenTransaction: { hasTransaction },
-            schema: "shop", pause: .zero
+            schema: "shop", pause: .zero, onClose: { staged.closes += 1 }
         )
         let input = ColumnInput(catalogType: type, driver: .postgres, isNullable: true)
         let model = CellInputModel(
@@ -145,6 +149,104 @@ struct ReferenceListTests {
         #expect(isAcceptedAgain && opened.staged.answers == [.key(["customer_id": .int(5)])])
     }
 
+    // MARK: The row of a typed key
+
+    private static let anna = ReferencedTable.Page(rows: Array(page.rows.prefix(1)), exactCount: 1)
+
+    /// Types a key and gives its row, while the names are still searched.
+    private func openWithKey() async throws -> Opened {
+        let opened = try open()
+        opened.model.search = "5"
+        try await GridWindow.untilShown { opened.searches.asked.last?.text == "5" }
+        await opened.searches.news?.keyFound(Self.anna)
+        #expect(opened.model.references?.isSearching == true && !opened.model.isWaiting)
+        #expect(marked(opened) == "5 · Anna")
+        return opened
+    }
+
+    @Test func theRowOfAKeyIsTakenWhileTheNamesAreSearched() async throws {
+        for leaves in [true, false] {
+            let opened = try await openWithKey()
+            #expect(leaves ? opened.model.finish() : opened.model.accept())
+            #expect(opened.staged.answers == [.key(["customer_id": .int(5)])])
+            try await answer(opened, to: "5", .success(Self.anna))
+        }
+    }
+
+    /// The rows found by a name come after it, and the line that was chosen
+    /// meanwhile stays.
+    @Test func theNamesMoveNoMark() async throws {
+        let opened = try await openWithKey()
+        opened.model.move(by: -1)
+        #expect(marked(opened) == L("Use “\("5")”"))
+        try await answer(opened, to: "5", .success(ReferencedTable.Page(rows: Self.page.rows, exactCount: 1)))
+        #expect(opened.model.choices.map(\.label) == [L("Use “\("5")”"), "5 · Anna", "7 · Joanna"])
+        #expect(marked(opened) == L("Use “\("5")”"))
+    }
+
+    @Test func theRowOfAKeyStaysWithoutTheNames() async throws {
+        for error in [SidePlanRefused.noConnection, SideReadTimedOut(), nil] as [(any Error)?] {
+            let opened = try await openWithKey()
+            if let error {
+                try await answer(opened, to: "5", .failure(error))
+            } else {
+                opened.model.stopSearch()
+                opened.searches.answer(.success(Self.page))
+            }
+            #expect(opened.model.references?.page == Self.anna && opened.model.references?.problem != nil)
+            if error is SidePlanRefused {
+                let text = L("BerryDB got no further connection to search “\("crm.customers")” by name. A key can still be typed.")
+                #expect(opened.model.references?.problem == text)
+            }
+            #expect(marked(opened) == "5 · Anna")
+            #expect(opened.model.accept() && opened.staged.answers == [.key(["customer_id": .int(5)])])
+        }
+    }
+
+    @Test func returnBeforeTheRowOfAKeyDoesNotWaitForTheNames() async throws {
+        let opened = try open(type: "text")
+        opened.model.search = "5"
+        #expect(!opened.model.accept() && opened.model.isWaiting)
+        var isAcceptedAgain = false
+        opened.model.whenFound = { isAcceptedAgain = opened.model.accept() }
+        try await GridWindow.untilShown { opened.searches.asked.last?.text == "5" }
+        await opened.searches.news?.keyFound(Self.anna)
+        #expect(isAcceptedAgain && opened.staged.answers == [.key(["customer_id": .int(5)])])
+        try await answer(opened, to: "5", .success(Self.anna))
+        #expect(opened.staged.answers.count == 1)
+    }
+
+    /// The news of a search comes after another text was typed.
+    @Test func theRowOfAnEarlierKeyIsNotShown() async throws {
+        let opened = try open()
+        opened.model.search = "5"
+        try await GridWindow.untilShown { opened.searches.asked.last?.text == "5" }
+        let news = try #require(opened.searches.news)
+        opened.model.search = "57"
+        await news.keyFound(Self.anna)
+        #expect(opened.model.isWaiting && opened.model.references?.page.rows.isEmpty == true)
+        try await answer(opened, to: "57", .success(ReferencedTable.Page()))
+        #expect(marked(opened) == L("Use “\("57")”"))
+    }
+
+    @Test func aListThatIsGoneGivesItsConnectionUp() async throws {
+        let opened = try open()
+        try await answer(opened, to: "", .success(Self.page))
+        #expect(opened.staged.closes == 0)
+        opened.model.references?.close()
+        #expect(opened.staged.closes == 1)
+    }
+
+    @Test func theListSaysThatItWaitsForItsTurn() async throws {
+        let opened = try open()
+        opened.model.search = "ann"
+        try await GridWindow.untilShown { opened.searches.asked.last?.text == "ann" }
+        opened.searches.news?.waits(true)
+        try await GridWindow.untilShown { opened.model.references?.isWaitingForTurn == true }
+        try await answer(opened, to: "ann", .success(Self.page))
+        #expect(opened.model.references?.isWaitingForTurn == false)
+    }
+
     @Test func aStoppedSearchLeavesTheText() async throws {
         let opened = try open()
         opened.model.search = "ann"
@@ -202,11 +304,22 @@ struct ReferenceListTests {
         )
     }
 
-    private static func source(for grid: TableTabState, on session: Session, through router: PlanRouter) -> ReferenceSource {
+    private func readings() -> PlanConnections { PlanConnections(purpose: .reading, driverType: { _ in SQLiteDriver.self }) }
+
+    private static func source(
+        for grid: TableTabState, on session: Session, through router: PlanRouter, readings: PlanConnections
+    ) -> ReferenceSource {
         let catalog = SchemaCatalog(session: session), orders = grid.object.ref
         return ReferenceSource(
             tableName: "customers", table: { try await catalog.referencedTable(by: "customer", of: orders) },
-            rows: { try await $0.rows(matching: $1, current: $2, showing: $3, on: session, through: router, timeout: .seconds(600)) },
+            rows: { table, text, current, shown, news in
+                var table = table
+                table.readingLane = .init(connections: readings, turns: ServerTurns())
+                return try await table.rows(
+                    matching: text, current: current, showing: shown, on: session, through: router, timeout: .seconds(600),
+                    onKeyFound: news.keyFound, onWait: news.waits
+                )
+            },
             chosenColumns: { _ in nil }, choose: { _, _ in }, hasOpenTransaction: { false }, pause: .zero
         )
     }
@@ -215,11 +328,11 @@ struct ReferenceListTests {
     @Test func aRowFillsAllCellsOfTheKeyInOneStep() async throws {
         try await SQLiteGridFixture.with(Self.setup, recordHistory: true, namesFile: true) { fixture in
             let grid = try await fixture.openTable("orders"), session = fixture.session
-            let router = sideReads()
+            let router = sideReads(), readings = readings()
             for sql in ["BEGIN", "INSERT INTO customers VALUES (3, 1, 'Dora')"] {
                 for try await _ in session.connection.execute(sql) {}
             }
-            let source = Self.source(for: grid, on: session, through: router)
+            let source = Self.source(for: grid, on: session, through: router, readings: readings)
             try await GridWindow.show(grid, references: { _ in source }) { _, table in
                 let open = try #require(table.onOpenCell)
                 open(0, 2)
@@ -237,12 +350,13 @@ struct ReferenceListTests {
             }
             let referenced = try #require(try await source.table())
             let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
-                let page = try await source.rows(referenced, "cle", [], ["name"])
+                let page = try await source.rows(referenced, "cle", [], ["name"], ReferenceNews(keyFound: { _ in }, waits: { _ in }))
                 #expect(page.rows.count == 1)
             }
             #expect(Set(recorded) == ["SELECT 1"])
             for try await _ in session.connection.execute("ROLLBACK") {}
             await router.closeAll()
+            await readings.closeAll()
         }
     }
 
@@ -250,8 +364,8 @@ struct ReferenceListTests {
     @Test func theListOutlivesItsRow() async throws {
         try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
             let grid = try await fixture.openTable("orders"), session = fixture.session
-            let router = sideReads()
-            let source = Self.source(for: grid, on: session, through: router)
+            let router = sideReads(), readings = readings()
+            let source = Self.source(for: grid, on: session, through: router, readings: readings)
             try await GridWindow.show(grid, references: { _ in source }) { _, table in
                 let open = try #require(table.onOpenCell)
                 open(0, 2)
@@ -264,6 +378,7 @@ struct ReferenceListTests {
                 input.close(.cancelled)
             }
             await router.closeAll()
+            await readings.closeAll()
         }
     }
 }

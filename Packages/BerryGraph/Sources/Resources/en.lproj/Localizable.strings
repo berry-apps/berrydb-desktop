@@ -137,9 +137,9 @@
 /* Why something is not known */
 "Not counted, because other statements of this connection would have to wait" = "Not counted, because other statements of this connection would have to wait";
 "Not counted, because the server would read the whole table" = "Not counted, because the server would read the whole table";
-"Counted up to here, then stopped after a second" = "Counted up to here, then stopped after a second";
+"Counted up to here, then stopped because it took too long" = "Counted up to here, then stopped because it took too long";
 "Counted up to here, then stopped" = "Counted up to here, then stopped";
-"Not counted, because it takes more than a second" = "Not counted, because it takes more than a second";
+"Not counted, because it took too long" = "Not counted, because it took too long";
 "The count was stopped" = "The count was stopped";
 "Not counted, because that would run the view" = "Not counted, because that would run the view";
 "A view holds no rows of its own" = "A view holds no rows of its own";
@@ -152,6 +152,15 @@
 "This server keeps no count of how often an index is used." = "This server keeps no count of how often an index is used.";
 "This server keeps no count of how often an index is used: %@." = "This server keeps no count of how often an index is used: %@.";
 "This kind of database does not record this" = "This kind of database does not record this";
+"The server stopped the statement" = "The server stopped the statement";
+"Counted up to here, then the server stopped the statement" = "Counted up to here, then the server stopped the statement";
+"The connection to the server was lost" = "The connection to the server was lost";
+"Counted up to here, then the connection was lost" = "Counted up to here, then the connection was lost";
+"The two columns compare text by different rules, so they were not compared" = "The two columns compare text by different rules, so they were not compared";
+"The server reported error %@" = "The server reported error %@";
+"Counted up to here, then the server reported error %@" = "Counted up to here, then the server reported error %@";
+"The server reported an error" = "The server reported an error";
+"Counted up to here, then the server reported an error" = "Counted up to here, then the server reported an error";
 "BerryDB found no right to the whole database for this login, so it asks for tables one by one, at most %lld in one reading." = "BerryDB found no right to the whole database for this login, so it asks for tables one by one, at most %lld in one reading.";
 "The reason is not known to this version of BerryDB" = "The reason is not known to this version of BerryDB";
 "Not checked." = "Not checked.";
@@ -169,3 +178,30 @@
 "%lld other checks do not apply to this kind of database." = "%lld other checks do not apply to this kind of database.";
 "Still being checked: %@" = "Still being checked: %@";
 "Covers only these schemas: %@." = "Covers only these schemas: %@.";
+
+/* A relationship that was checked against the rows */
+"There are no rows, so nothing was compared." = "There are no rows, so nothing was compared.";
+"No row was read, so nothing was compared." = "No row was read, so nothing was compared.";
+"Rows with a value in the column: none of the %@ that were read, so nothing was compared." = "Rows with a value in the column: none of the %@ that were read, so nothing was compared.";
+"Rows with a value in every column of the key: none of the %@ that were read, so nothing was compared." = "Rows with a value in every column of the key: none of the %@ that were read, so nothing was compared.";
+"Rows without a match in %@: %@ of %@." = "Rows without a match in %@: %@ of %@.";
+"Rows without a match in %@: none in the %@ rows that were read." = "Rows without a match in %@: none in the %@ rows that were read.";
+"Rows without a match in %@: %@ of the %@ that were read." = "Rows without a match in %@: %@ of the %@ that were read.";
+"Rows without a match in %@: at least %@, found in the %@ rows that were read." = "Rows without a match in %@: at least %@, found in the %@ rows that were read.";
+"The other rows were not read." = "The other rows were not read.";
+"A match can be by chance, so this alone does not show that the one refers to the other." = "A match can be by chance, so this alone does not show that the one refers to the other.";
+"It is not known how many rows have no match in %@." = "It is not known how many rows have no match in %@.";
+"Rows without a value in the column: %@. They refer to nothing." = "Rows without a value in the column: %@. They refer to nothing.";
+"Rows without a value in a column of the key: %@. They refer to nothing." = "Rows without a value in a column of the key: %@. They refer to nothing.";
+"Rows without a value in a column of the key: at least %@. They refer to nothing." = "Rows without a value in a column of the key: at least %@. They refer to nothing.";
+"These can be all rows that were read, and then nothing was compared." = "These can be all rows that were read, and then nothing was compared.";
+"Only rows with a value in every column of the key were compared." = "Only rows with a value in every column of the key were compared.";
+"Only rows with a value in the column were compared." = "Only rows with a value in the column were compared.";
+"Different values in the rows that were read: %@. So few numbers can match many keys by chance." = "Different values in the rows that were read: %@. So few numbers can match many keys by chance.";
+"The longest value that was read has %@ characters, and the key takes at most %@." = "The longest value that was read has %@ characters, and the key takes at most %@.";
+"It was not read whether a foreign key declares it." = "It was not read whether a foreign key declares it.";
+"No foreign key declares it." = "No foreign key declares it.";
+"A foreign key declares it, and the server enforces it." = "A foreign key declares it, and the server enforces it.";
+"A foreign key declares it, but the server does not enforce it." = "A foreign key declares it, but the server does not enforce it.";
+"A foreign key declares it, but the server has not checked every row." = "A foreign key declares it, but the server has not checked every row.";
+"A foreign key declares it. The database does not say whether every row was checked." = "A foreign key declares it. The database does not say whether every row was checked.";

@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
+public struct SQLServerIntrospector: ValueTypeReading, CheckConditionReading, TableTriggerReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -181,6 +181,17 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             types[column] = ColumnValueType(name: type)
         }
         return types
+    }
+
+    /// `is_not_trusted` is not asked for: such a check did not look at the rows
+    /// before it, and new values are held to it all the same.
+    public func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        try await queryAll(
+            """
+            SELECT k.definition, k.is_disabled FROM sys.check_constraints k
+            WHERE k.parent_object_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))) ORDER BY k.name
+            """
+        ).requiring(columns: 2).map { TableCheck(name: nil, condition: $0.text(0), extras: $0.flag(1) ? ["NOCHECK CONSTRAINT"] : []) }
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
@@ -707,14 +718,16 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         let indexRows = try await queryAll(
             """
             SELECT i.object_id, i.name, i.is_unique, c.name, CAST(ic.key_ordinal AS INT),
-                   CASE WHEN i.is_unique = 1 AND i.has_filter = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 THEN 1 ELSE 0 END
+                   CASE WHEN i.is_unique = 1 AND i.has_filter = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 THEN 1 ELSE 0 END,
+                   CAST(ic.is_descending_key AS INT), CASE WHEN i.type IN (1, 2) THEN 1 ELSE 0 END,
+                   OBJECTPROPERTY(i.object_id, 'TableIsMemoryOptimized'), CAST(ic.partition_ordinal AS INT)
             FROM sys.indexes i
             JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
             JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
             WHERE i.object_id IN (\(ids)) AND i.name IS NOT NULL
             ORDER BY i.object_id, i.name, ic.key_ordinal, ic.index_column_id
             """
-        ).requiring(columns: 6)
+        ).requiring(columns: 10)
         // One row per index column, so consecutive rows of one index are
         // folded into one `IndexInfo`.
         //
@@ -723,16 +736,31 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         // of the key are those with an ordinal
         // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-indexes-transact-sql,
         // https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-index-columns-transact-sql).
+        //
+        // Types 1 and 2 are B-trees; 7 is a hash index, which has no order.
+        // An index of a memory-optimized table is not read backward
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/indexes-for-memory-optimized-tables).
+        //
+        // Each partition of an index is in order by itself. All of them
+        // together are only when the first column of the key divides them
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/partitions/partitioned-tables-and-indexes).
         var indexesById: [Int64: [IndexInfo]] = [:]
         var uniqueKeysById: [Int64: [UniqueKey]] = [:]
-        var pending: (id: Int64, name: String, isUnique: Bool, columns: [String], isKey: Bool, keyColumns: [String])?
+        var pending: (
+            id: Int64, name: String, isUnique: Bool, columns: [String], isKey: Bool, keyColumns: [String],
+            descending: Set<Bool>, isOneWay: Bool, isTree: Bool, isDivided: Bool
+        )?
         func flushPending() {
             guard let index = pending else { return }
             indexesById[index.id, default: []].append(
                 IndexInfo(name: index.name, isUnique: index.isUnique, columns: index.columns)
             )
             if index.isKey, !index.keyColumns.isEmpty {
-                uniqueKeysById[index.id, default: []].append(UniqueKey(name: index.name, columns: index.keyColumns))
+                uniqueKeysById[index.id, default: []].append(UniqueKey(
+                    name: index.name, columns: index.keyColumns,
+                    isUnordered: !index.isTree || index.isDivided || index.descending.count > 1
+                        || (index.isOneWay && index.descending.contains(true))
+                ))
             }
             pending = nil
         }
@@ -743,10 +771,17 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             if let index = pending, index.id != id || index.name != name { flushPending() }
             if pending == nil {
                 let unique: Bool = if case .bool(let b) = row[2] { b } else { false }
-                pending = (id: id, name: name, isUnique: unique, columns: [], isKey: row.integer(5) == 1, keyColumns: [])
+                pending = (
+                    id: id, name: name, isUnique: unique, columns: [], isKey: row.integer(5) == 1, keyColumns: [],
+                    descending: [], isOneWay: row.integer(8) == 1, isTree: row.integer(7) == 1, isDivided: false
+                )
             }
             pending?.columns.append(column)
-            if let ordinal = row.integer(4), ordinal > 0 { pending?.keyColumns.append(column) }
+            if let ordinal = row.integer(9), ordinal > 0, row.integer(4) != 1 { pending?.isDivided = true }
+            if let ordinal = row.integer(4), ordinal > 0 {
+                pending?.keyColumns.append(column)
+                pending?.descending.insert(row.integer(6) == 1)
+            }
         }
         flushPending()
 

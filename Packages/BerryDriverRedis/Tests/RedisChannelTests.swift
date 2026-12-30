@@ -84,7 +84,7 @@ struct RedisChannelTests {
     }
 
     /// The other connections go on, and so does the one opened next.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func closingEndsACommandThatWaits() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in

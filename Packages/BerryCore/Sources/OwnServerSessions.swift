@@ -10,6 +10,7 @@ public enum SideConnectionPurpose: Sendable, Hashable {
     case plan
     case diagram
     case aiReadOnly
+    case reading
 
     /// The name of `ownRole`.
     public var applicationName: String { ownRole.applicationName }
@@ -19,7 +20,7 @@ public enum SideConnectionPurpose: Sendable, Hashable {
     var readOnlyApplicationName: String {
         switch self {
         case .plan: "BerryDB plan (read-only)"
-        case .metadata, .monitor, .diagram, .aiReadOnly: applicationName
+        case .metadata, .monitor, .diagram, .aiReadOnly, .reading: applicationName
         }
     }
 
@@ -30,6 +31,7 @@ public enum SideConnectionPurpose: Sendable, Hashable {
         case .plan: .plan
         case .diagram: .diagram
         case .aiReadOnly: .aiReadOnly
+        case .reading: .reading
         }
     }
 }
@@ -48,6 +50,7 @@ extension OwnSessionRole {
         case .plan: "BerryDB plan"
         case .diagram: "BerryDB diagram"
         case .aiReadOnly: "BerryDB AI (read-only)"
+        case .reading: "BerryDB reading"
         case .privilegeCheck: "BerryDB privilege check"
         case .backup: "BerryDB backup"
         case .mcpRelay, .mcpHelper: OwnServerSessions.mcpApplicationName
@@ -60,7 +63,7 @@ extension OwnSessionRole {
     var readsDefinitions: Bool {
         switch self {
         case .metadata, .diagram, .backup: true
-        case .main, .plan, .aiReadOnly, .mcpRelay, .mcpHelper, .monitor, .privilegeCheck: false
+        case .main, .plan, .aiReadOnly, .reading, .mcpRelay, .mcpHelper, .monitor, .privilegeCheck: false
         }
     }
 }

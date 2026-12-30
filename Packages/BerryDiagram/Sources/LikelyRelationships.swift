@@ -1,16 +1,27 @@
 import BerryDriverKit
 
-/// Why a relationship is likely that no foreign key declares.
+/// Why a relationship is on a diagram that no foreign key declares. None of it
+/// comes from the rows of a table, and none of it makes a foreign key.
 public struct DiagramEvidence: Sendable, Equatable {
     /// Whether the name and the type of the column match a key of the table
     /// that it seems to refer to.
     public var matchesName: Bool
     /// How many statements of the history join the two columns.
     public var queryCount: Int
+    /// The views that join the two columns, by name.
+    public var views: [String]
+    /// Whether an index of the table begins with the column. Nil when that is
+    /// not known.
+    public var hasIndex: Bool?
+    /// Whether a person said that the one refers to the other.
+    public var isConfirmed: Bool
 
-    public init(matchesName: Bool, queryCount: Int = 0) {
+    public init(matchesName: Bool, queryCount: Int = 0, views: [String] = [], hasIndex: Bool? = nil, isConfirmed: Bool = false) {
         self.matchesName = matchesName
         self.queryCount = queryCount
+        self.views = views
+        self.hasIndex = hasIndex
+        self.isConfirmed = isConfirmed
     }
 }
 
@@ -37,10 +48,12 @@ public struct DiagramJoin: Sendable, Hashable {
 
 /// Finds columns that seem to refer to another table of a diagram, by fixed
 /// rules: a name made of the other table's name and its key, or a join that
-/// was written before. It reads nothing from a server, and it proves nothing.
+/// was written before or that a view has. It reads nothing from a server, and
+/// it proves nothing. `LikelyJointRelationships` has the rules for a key of
+/// several columns.
 public struct LikelyRelationships {
     /// A column that identifies one row of its table by itself.
-    private struct Key {
+    struct Key {
         let table: Int
         let column: DiagramColumn
         let isPrimary: Bool
@@ -49,7 +62,7 @@ public struct LikelyRelationships {
     /// The keys that one name can stand for. Many databases call the key of
     /// every table alike, so what does not depend on the table that refers to
     /// them is sorted out once and not for each such table.
-    private struct Candidates {
+    struct Candidates {
         /// Those whose column has the name of its table in it.
         var named: [Key] = []
         /// The others, by the name of their column.
@@ -58,18 +71,22 @@ public struct LikelyRelationships {
         mutating func add(_ key: Key, isNamed: Bool) {
             if isNamed { named.append(key) } else { others[key.column.name, default: []].append(key) }
         }
+
+        func contains(besides table: Int) -> Bool {
+            named.contains { $0.table != table } || others.values.contains { $0.contains { $0.table != table } }
+        }
     }
 
     private struct Guess {
         let child: Int
-        let column: DiagramColumn
-        let key: Key
+        let parent: Int
+        let constraint: ForeignKeyConstraint
         var evidence: DiagramEvidence
     }
 
     /// What was made of a text. A schema with many columns has few different
     /// names and types.
-    private final class Memory {
+    final class Memory {
         private var names: [String: [String]] = [:]
         private var families: [String: TypeFamily] = [:]
 
@@ -82,6 +99,10 @@ public struct LikelyRelationships {
             names[column] = made
             return made
         }
+
+        /// The words of the whole name, which `customerId` and `customer_id`
+        /// share.
+        func name(of column: String) -> String { names(in: column).first ?? column }
 
         func canCompare(_ one: String, _ other: String) -> Bool {
             LikelyRelationships.canCompare(one, family(of: one), other, family(of: other))
@@ -105,19 +126,31 @@ public struct LikelyRelationships {
     private var keysByNameWithin: [String?: [String: Candidates]] = [:]
     private var keysByColumn: [DiagramJoin.Side: Key] = [:]
 
-    /// - Parameter joins: how many statements have each of them.
-    /// - Throws: `CancellationError`.
+    /// Besides the foreign keys and what a person confirmed.
+    /// - Parameters:
+    ///   - joins: the statements that have each join, and those that have
+    ///     several in one condition, as `DiagramJoin.places` gives them.
+    ///   - views: the names of the views, in the same way.
+    ///   - ofOneColumn: leaves out those of several columns.
     /// - Returns: none for a table that can have a hidden key, which could be
     ///   the very one.
-    public static func find(in model: DiagramModel, joins: [DiagramJoin: Int] = [:]) throws -> [DiagramRelationship] {
-        try find(in: model.tables.filter { $0.state == .loaded }, besides: model.relationships.map(\.constraint), joins: joins)
-            .filter { !model.tablesWithHiddenKeys.contains($0.child) }
+    /// - Throws: `CancellationError`.
+    public static func find(
+        in model: DiagramModel, joins: [Set<DiagramJoin>: [Int]] = [:], views: [Set<DiagramJoin>: [String]] = [:], ofOneColumn: Bool = false
+    ) throws -> [DiagramRelationship] {
+        let known = model.relationships + model.guesses.filter(\.isConfirmed)
+        return try find(
+            in: model.tables.filter { $0.state == .loaded }, besides: known.map(\.constraint), joins: joins, views: views, ofOneColumn: ofOneColumn
+        ).filter { !model.tablesWithHiddenKeys.contains($0.child) }
     }
 
+    /// - Parameter known: a column that is the only one of these refers to
+    ///   nothing else, and neither do several together that are all of one.
     public static func find(
-        in tables: [DiagramTable], besides declared: [ForeignKeyConstraint], joins: [DiagramJoin: Int] = [:]
+        in tables: [DiagramTable], besides known: [ForeignKeyConstraint], joins: [Set<DiagramJoin>: [Int]] = [:],
+        views: [Set<DiagramJoin>: [String]] = [:], ofOneColumn: Bool = false
     ) throws -> [DiagramRelationship] {
-        try LikelyRelationships(tables).find(besides: declared, joins)
+        try LikelyRelationships(tables).find(besides: known, joins, views, ofOneColumn: ofOneColumn)
     }
 
     private init(_ tables: [DiagramTable]) {
@@ -133,7 +166,7 @@ public struct LikelyRelationships {
                 keysByColumn[.init(table: table.ref, column: key.column.name)] = key
                 let column = Self.words(of: key.column.name)
                 let isGeneric = Self.isGeneric(column)
-                var names = Set(forms.flatMap { [($0 + column).joined(separator: "_"), ($0 + column).joined()] })
+                var names = Self.names(of: column, after: forms)
                 // A primary key that says itself what it is the key of.
                 if key.isPrimary, !isGeneric { names.insert(column.joined(separator: "_")) }
                 let isNamed = isGeneric || forms.contains { column.starts(with: $0) }
@@ -154,12 +187,14 @@ public struct LikelyRelationships {
         }
     }
 
-    private func find(besides declared: [ForeignKeyConstraint], _ joins: [DiagramJoin: Int]) throws -> [DiagramRelationship] {
+    private func find(
+        besides known: [ForeignKeyConstraint], _ joins: [Set<DiagramJoin>: [Int]], _ views: [Set<DiagramJoin>: [String]], ofOneColumn: Bool
+    ) throws -> [DiagramRelationship] {
         var pairs: Set<DiagramJoin> = [], referring: Set<DiagramJoin.Side> = []
-        for key in declared {
+        for key in known {
             for pair in key.pairs {
                 let child = DiagramJoin.Side(table: key.source, column: pair.column)
-                // A declared key says what its only column refers to.
+                // Such a key says what its only column refers to.
                 if key.pairs.count == 1 { referring.insert(child) }
                 if let column = pair.referencedColumn { pairs.insert(DiagramJoin(child, .init(table: key.target, column: column))) }
             }
@@ -170,10 +205,15 @@ public struct LikelyRelationships {
             let side = DiagramJoin.Side(table: tables[child].ref, column: column.name)
             let pair = DiagramJoin(side, .init(table: tables[key.table].ref, column: key.column.name))
             guard !referring.contains(side), !pairs.contains(pair) else { return }
-            let id = "likely" + DiagramNodeID.separator + side.order + DiagramNodeID.separator + pair.order(besides: side)
-            var guess = guesses[id] ?? Guess(child: child, column: column, key: key, evidence: evidence)
+            let constraint = ForeignKeyConstraint(
+                source: tables[child].ref, target: tables[key.table].ref, ordinal: 0,
+                pairs: [.init(column: column.name, referencedColumn: key.column.name)], isEnforced: nil, isValidated: nil
+            )
+            let id = DiagramRelationship.undeclaredID(of: constraint)
+            var guess = guesses[id] ?? Guess(child: child, parent: key.table, constraint: constraint, evidence: evidence)
             guess.evidence.matchesName = guess.evidence.matchesName || evidence.matchesName
             guess.evidence.queryCount = max(guess.evidence.queryCount, evidence.queryCount)
+            if !evidence.views.isEmpty { guess.evidence.views = evidence.views }
             guesses[id] = guess
         }
 
@@ -184,21 +224,22 @@ public struct LikelyRelationships {
             }
         }
         let places = Dictionary(tables.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        for (join, count) in joins {
-            guard let (child, column, key) = direction(of: join, places) else { continue }
-            add(child, column, key, DiagramEvidence(matchesName: false, queryCount: count))
+        for (joined, statements) in joins where joined.count == 1 {
+            guard let join = joined.first, let (child, column, key) = direction(of: join, places) else { continue }
+            add(child, column, key, DiagramEvidence(matchesName: false, queryCount: statements.count))
         }
-        return guesses.sorted { $0.key < $1.key }.map { id, guess in
-            let (child, parent) = (tables[guess.child], tables[guess.key.table])
-            return DiagramRelationship(
-                id: id, child: child.id, parent: parent.id,
-                constraint: ForeignKeyConstraint(
-                    source: child.ref, target: parent.ref, ordinal: 0,
-                    pairs: [.init(column: guess.column.name, referencedColumn: guess.key.column.name)], isEnforced: nil, isValidated: nil
-                ),
-                cardinality: DiagramCardinality(parent: .zeroOrOne, child: .zeroOrMany), evidence: guess.evidence
+        for (joined, names) in views where joined.count == 1 {
+            guard let join = joined.first, let (child, column, key) = direction(of: join, places) else { continue }
+            add(child, column, key, DiagramEvidence(matchesName: false, views: names))
+        }
+        let found = guesses.values.map { guess in
+            DiagramRelationship(
+                undeclared: guess.constraint, child: tables[guess.child].id, parent: tables[guess.parent].id, evidence: guess.evidence
             )
         }
+        let joint = try ofOneColumn ? [] : LikelyJointRelationships(tables, names: names, memory: memory, keysOfOne: keysByName)
+            .find(besides: known, pairs: pairs, referring: referring, joins: joins, views: views)
+        return (found + joint).sorted { $0.id < $1.id }
     }
 
     // MARK: Names
@@ -253,6 +294,11 @@ public struct LikelyRelationships {
             if last.hasSuffix("ies") { forms.append(last.dropLast(3) + "y") }
         }
         return forms.map { name.dropLast() + [$0] }
+    }
+
+    /// The names of a column that begin with the name of a table.
+    static func names(of column: [String], after forms: [[String]]) -> Set<String> {
+        Set(forms.flatMap { [($0 + column).joined(separator: "_"), ($0 + column).joined()] })
     }
 
     /// Words that say nothing about which table a column belongs to.
@@ -333,8 +379,4 @@ public struct LikelyRelationships {
             self = Self.known.first { !$0.1.isDisjoint(with: words) }?.0 ?? .unknown
         }
     }
-}
-
-extension DiagramJoin {
-    fileprivate func order(besides side: Side) -> String { side == first ? second.order : first.order }
 }

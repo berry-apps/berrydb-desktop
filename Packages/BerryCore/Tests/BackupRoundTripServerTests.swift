@@ -843,7 +843,7 @@ struct SQLServerBackupRoundTripTests {
 
 /// libSQL has one database per server here, so its backup goes into a SQLite
 /// file, which takes the same statements.
-@Suite("Backup from libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("Backup from libSQL", .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLBackupServerTests {
     @Test func tableComesBackWhole() async throws {
         DriverRegistry.register(LibSQLDriver.self)

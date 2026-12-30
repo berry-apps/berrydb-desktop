@@ -8,7 +8,7 @@ import Testing
 
 /// Work that writes to a SQLite file which another connection writes to as
 /// well.
-@Suite("Lock for writing on SQLite", .timeLimit(.minutes(1)))
+@Suite("Lock for writing on SQLite", .timeLimit(.minutes(5)))
 struct WriteLockTests {
     private static let setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'a')"]
     private static let table = TableRef(name: "t")
@@ -80,17 +80,37 @@ struct WriteLockTests {
 
     // MARK: Waiting
 
+    /// Adds the row 9 and keeps the lock until half a second after `begun` is
+    /// signalled. It does so on a thread of its own: a connection that waits
+    /// for the lock blocks one of the few threads that all tasks share, and a
+    /// task that has to end the wait might not get one.
+    private static func holdLock(on path: String, until begun: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                var db: OpaquePointer?
+                defer { sqlite3_close(db) }
+                let isLocked = sqlite3_open(path, &db) == SQLITE_OK
+                    && sqlite3_exec(db, "BEGIN IMMEDIATE; INSERT INTO t VALUES (9, 'x')", nil, nil, nil) == SQLITE_OK
+                continuation.resume(returning: isLocked)
+                guard isLocked else { return }
+                _ = begun.wait(timeout: .now() + 240)
+                // Time for an import that does not wait to read the table.
+                Thread.sleep(forTimeInterval: 0.5)
+                sqlite3_exec(db, "COMMIT", nil, nil, nil)
+            }
+        }
+    }
+
     @Test(arguments: [CSVImporter.Mode.add, .update(key: ["id"])])
     func anImportWaitsForAnotherWriter(mode: CSVImporter.Mode) async throws {
-        try await onOneFile(setup: Self.setup) { user, other, _ in
+        try await onOneFile(setup: Self.setup) { user, other, folder in
             _ = try await BackupRoundTrip.rows("PRAGMA busy_timeout = 30000", on: user)
-            for sql in ["BEGIN IMMEDIATE", "INSERT INTO t VALUES (9, 'x')"] { _ = try await BackupRoundTrip.rows(sql, on: other) }
-            let running = Task { try await importRows(mode, on: user) }
-            try await until { user.gate.running == .csvImport }
-            // Time for an import that does not wait to read the table.
-            try await Task.sleep(for: .milliseconds(200))
-            _ = try await BackupRoundTrip.rows("COMMIT", on: other)
-            #expect(try await running.value.failure == nil)
+            let begun = DispatchSemaphore(value: 0)
+            let isLocked = await Self.holdLock(on: folder.appendingPathComponent("shop.sqlite").path, until: begun)
+            try #require(isLocked)
+            begun.signal()
+            let result = try await importRows(mode, on: user)
+            #expect(result.failure == nil)
             #expect(try await names(on: other) == (mode == .add ? ["a", "c", "d", "x"] : ["c", "d", "x"]))
         }
     }

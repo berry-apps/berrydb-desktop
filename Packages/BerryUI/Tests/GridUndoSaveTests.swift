@@ -653,7 +653,7 @@ private struct OneByOneDialect: SQLDialect {
     func limitClause(_ limit: Int) -> String { base.limitClause(limit) }
     func stringLiteral(_ s: String) -> String { base.stringLiteral(s) }
     func plainQuotedString(_ s: String) -> String { base.plainQuotedString(s) }
-    func likePattern(_ value: String, match: LikeMatch) -> String? { base.likePattern(value, match: match) }
+    func likePattern(_ value: String, match: LikeMatch) -> LikePattern? { base.likePattern(value, match: match) }
     func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
         base.nullSafeEquals(column, value, catalogType: catalogType)
     }

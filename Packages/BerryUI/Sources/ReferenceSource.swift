@@ -14,7 +14,12 @@ extension WorkspaceViewModel {
         return ReferenceSource(
             tableName: key.referencedTable,
             table: { try await catalog.referencedTable(by: key.column, of: object.ref) },
-            rows: { try await $0.rows(matching: $1, current: $2, showing: $3, on: session, through: router) },
+            rows: { table, text, current, shown, news in
+                try await table.rows(
+                    matching: text, current: current, showing: shown, on: session, through: router,
+                    onKeyFound: news.keyFound, onWait: news.waits
+                )
+            },
             chosenColumns: { table in
                 guard let profileID else { return nil }
                 return try? store?.referenceColumns(profileID: profileID, of: table.table)
@@ -25,7 +30,7 @@ extension WorkspaceViewModel {
                 try? store?.setReferenceColumns(columns, profileID: profileID, of: table.table)
             },
             hasOpenTransaction: { SessionStateTracker.shared.state(for: session.id).hasOpenTransaction },
-            schema: object.database
+            schema: object.database, onClose: { Task { await session.closeReadingConnection() } }
         )
     }
 }

@@ -72,7 +72,9 @@ extension WorkspaceViewModel {
         DiagramDocument.open(id)?.write()
         guard let document = DiagramDocument.open(id) ?? readDiagram(id, from: store), let subject = document.subject,
               let loader = makeDiagramLoader(for: subject) else { return }
-        let state = DiagramTabState(loader: loader, database: document.database, driver: session.config.driver) { [weak self] in
+        let state = DiagramTabState(
+            loader: loader, database: document.database, driver: session.config.driver, relationships: relationships(onDiagramOf: subject.catalog)
+        ) { [weak self] in
             self?.joinReader(for: session)
         }
         // On MySQL the name of a table has its database, and on SQL Server the

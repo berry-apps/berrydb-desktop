@@ -134,6 +134,36 @@ struct SQLServerTransactionScopeTests {
         }
     }
 
+    /// The count before an import waits for a row that another session
+    /// changes. Under XACT_ABORT it is not stopped, since the server would
+    /// roll the transaction back with it.
+    @Test(arguments: TestServer.sqlServerFamily, ["ON", "OFF"])
+    func theTransactionSurvivesTheLimitOfACount(server: TestServer, abort: String) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            try await fixture.rows("CREATE TABLE \(other) (id INT); INSERT INTO \(other) VALUES (1)", on: fixture.observer)
+            try await fixture.rows("BEGIN TRANSACTION; UPDATE \(other) SET id = 2", on: fixture.observer)
+            for sql in ["SET XACT_ABORT \(abort)", "BEGIN TRANSACTION", "INSERT INTO \(fixture.table) VALUES (1)"] {
+                try await fixture.rows(sql, on: fixture.session)
+            }
+            let counting = Task {
+                try await QueryService.count(of: TableRef(name: other), on: fixture.session, within: .milliseconds(200))
+            }
+            let isBound = abort == "ON"
+            if isBound {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                try await fixture.rows("ROLLBACK", on: fixture.observer)
+            }
+            let counted = try await within { try await counting.value }
+            #expect(counted == (isBound ? 1 : nil))
+            #expect(try await fixture.transactionCount() == 1)
+            try await fixture.rows("COMMIT", on: fixture.session)
+            if !isBound { try await fixture.rows("ROLLBACK", on: fixture.observer) }
+            try await fixture.rows("DROP TABLE \(other)", on: fixture.observer)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
     /// A login is dropped inside the user's transaction and comes back with
     /// its rollback; without one the drop runs alone.
     @Test(arguments: TestServer.sqlServerFamily)

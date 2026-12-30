@@ -96,7 +96,7 @@ public enum CellInput: Equatable, Sendable {
     /// Whether the name of a PostgreSQL type leaves open what its columns
     /// take: that of an enumerated type, of a domain, and `money`, whose
     /// digits depend on a setting.
-    static func needsValueType(_ catalogType: String) -> Bool {
+    public static func needsValueType(_ catalogType: String) -> Bool {
         let builtIn: Set = [
             "text", "character varying", "character", "name", "uuid", "json", "jsonb", "bytea", "xml", "interval", "inet", "cidr",
             "tsvector", "oid", "bit", "bit varying",
@@ -110,10 +110,12 @@ public enum CellInput: Equatable, Sendable {
     /// written like that. A quote is doubled, and MySQL writes a backslash, a
     /// line break, a carriage return and a NUL as an escape
     /// (`append_unescaped` in `sql/table.cc` of MySQL 8.4). Checked on MySQL
-    /// 8.4.13 and MariaDB 11.8.10, also with `NO_BACKSLASH_ESCAPES`.
+    /// 8.4.13 and MariaDB 11.8.10, also with `NO_BACKSLASH_ESCAPES`. In a
+    /// check MariaDB writes a tab as an escape too
+    /// (https://mariadb.com/kb/en/string-literals/ has all of them).
     static func enumValues(_ type: String) -> [String]? {
         guard let open = type.firstIndex(of: "("), type.hasSuffix(")") else { return nil }
-        let escapes: [Unicode.Scalar: Unicode.Scalar] = ["n": "\n", "r": "\r", "0": "\0"]
+        let escapes: [Unicode.Scalar: Unicode.Scalar] = ["n": "\n", "r": "\r", "0": "\0", "t": "\t", "b": "\u{8}", "Z": "\u{1A}"]
         var values: [String] = []
         // By scalar: a line break after a carriage return is one `Character`.
         var rest = type[type.index(after: open)...].dropLast().unicodeScalars
@@ -190,6 +192,8 @@ public struct NumberLimit: Equatable, Sendable {
     /// 1.23 of such a column as 1.2300000190734863.
     fileprivate var isKeptAsFloat: Bool { kind == .single || isCutToFloat }
     private var isCutToFloat = false
+    /// Whether the column keeps the nearest binary number for a decimal one.
+    var isFloatingPoint: Bool { kind == .double || kind == .single }
     /// PostgreSQL's `NaN` and infinities.
     private let hasWords: Bool
 
@@ -313,6 +317,21 @@ public struct NumberLimit: Equatable, Sendable {
         return .success((whole.count - before + exponent, fraction.count - after - exponent))
     }
 
+    /// Whether two texts write the same number. Every digit counts, of which
+    /// a `Decimal` keeps 38.
+    static func isSame(_ one: String, _ other: String) -> Bool {
+        guard case .success(let place) = places(of: one), case .success(let otherPlace) = places(of: other) else { return false }
+        guard let ends = place, let otherEnds = otherPlace else { return place == nil && otherPlace == nil }
+        return ends == otherEnds && one.hasPrefix("-") == other.hasPrefix("-") && digits(of: one) == digits(of: other)
+    }
+
+    /// Without the zeros before the first and after the last other digit.
+    private static func digits(of number: String) -> String {
+        let written = number.lowercased().prefix { $0 != "e" }.filter(\.isNumber).drop { $0 == "0" }
+        let zeros = written.reversed().prefix { $0 == "0" }.count
+        return String(written.dropLast(zeros))
+    }
+
     /// The largest number of `precision` digits.
     private static func nines(_ precision: Int, scale: Int) -> String {
         let nines = String(repeating: "9", count: precision)
@@ -332,12 +351,22 @@ public struct ColumnInput: Equatable, Sendable {
     /// Whether the column stores a JSON document in a form of its own and
     /// not the text it was given.
     public let isJSONStoredAnew: Bool
+    /// The values that the checks of the column list, for an input that
+    /// offers them. Empty without such a check. They keep no other value
+    /// back: a check can be another one by now, and it is the server that
+    /// refuses.
+    public var offered: [String] { listed ?? [] }
+    private var listed: [String]?
+    /// Whether the server fills the values up with blanks, so that `open` is
+    /// read back with some behind it (`ColumnText.isBlankFilled`).
+    public let isBlankFilled: Bool
 
     public init(catalogType: String, driver: DriverID?, values: [String]? = nil, isNullable: Bool) {
         type = catalogType
         input = CellInput(catalogType: catalogType, driver: driver, values: values)
         self.isNullable = isNullable
         let isChecked = driver.map(CellInput.checkedDrivers.contains) ?? false
+        isBlankFilled = isChecked && ColumnText.isBlankFilled(catalogType)
         if case .choice(let list) = input {
             takesEmptyText = list.contains("")
         } else {
@@ -347,6 +376,32 @@ public struct ColumnInput: Equatable, Sendable {
         // (https://www.postgresql.org/docs/current/datatype-json.html).
         let name = ReadValueExactness.typeName(catalogType)
         isJSONStoredAnew = isChecked && (name == "jsonb" || (name == "json" && driver != .postgres))
+    }
+
+    /// Adds a check that lists `values` and that the server enforces. Where
+    /// there are several, those that all of them list are offered. A type with
+    /// an input of its own keeps that, and a number that the column cannot
+    /// keep is left out.
+    mutating func offer(_ values: [String]) {
+        guard input.isNumber || (input == .text && !BinaryText.isBinary(type)) else { return }
+        var kept: [String] = []
+        for value in values where (try? input.sent(value)) != nil {
+            let value = isBlankFilled ? ColumnText.withoutFilling(value) : value
+            if !kept.contains(value) { kept.append(value) }
+        }
+        listed = listed.map { listed in listed.filter { value in kept.contains { isAlike($0, value) } } } ?? kept
+    }
+
+    /// Whether a server can take the two for one value. Case and accents
+    /// count or not by the collation, which is not read here: a value too many
+    /// is refused by the server, and one that is missing looks forbidden.
+    private func isAlike(_ one: String, _ other: String) -> Bool {
+        if one == other { return true }
+        if input.isNumber {
+            guard let one = Decimal(string: one), let other = Decimal(string: other) else { return false }
+            return one == other
+        }
+        return one.compare(other, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame
     }
 
     /// The same column where MySQL's `TIMESTAMP` is shown in UTC, which it is

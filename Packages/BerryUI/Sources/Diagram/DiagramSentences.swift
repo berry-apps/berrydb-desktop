@@ -34,13 +34,17 @@ extension DiagramText {
                 return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
             }
             var lines = keys.prefix(listedKeys).map { key in
-                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.there.formatted(), key.isLikely ? localized("likely", bundle) : nil]
+                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.there.formatted(), standing(of: key, bundle)]
                     .compactMap { $0 }.joined(separator: "  ")
                     + (back(of: key, in: model, bundle: bundle).map { "\n" + $0.columns + "  " + $0.count.formatted() } ?? "")
             }
             if keys.count > listedKeys { lines.append(localized("And \(keys.count - listedKeys) more", bundle)) }
             // Keys and likely relationships never run as one line.
-            if first.isLikely { return DiagramNote(title: likelyRelationships(keys.count, bundle), sentences: lines) }
+            if first.isLikely {
+                let confirmed = keys.count(where: \.isConfirmed), likely = keys.count - confirmed
+                let parts = [likely > 0 ? likelyRelationships(likely, bundle) : nil, confirmed > 0 ? confirmedRelationships(confirmed, bundle) : nil]
+                return DiagramNote(title: parts.compactMap { $0 }.joined(separator: ", "), sentences: lines)
+            }
             return DiagramNote(title: foreignKeys(keys.reduce(0) { $0 + ($1.keyCount.map { $0.there + $0.back } ?? 1) }, bundle), sentences: lines)
         }
     }
@@ -102,19 +106,22 @@ extension DiagramText {
             return [foreignKeys(count.there, bundle), back(of: key, in: model, bundle: bundle).map { $0.columns + ": " + foreignKeys($0.count, bundle) }]
                 .compactMap { $0 }
         }
-        if let evidence = key.evidence {
-            return [localized("Likely relationship. No foreign key declares it.", bundle)]
-                + reasons(evidence, for: key, in: model, bundle).map { $0 + "." }
-        }
         let constraint = key.constraint
-        let plan = planned(key.mark, bundle).map { [$0 + "."] } ?? []
-        guard constraint.isTargetKnown else { return plan }
         let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))
         let isParentShown = model.tables.contains { $0.id == key.parent }
-        let place = plan + (isParentShown ? [] : [
+        let missing = isParentShown ? [] : [
             hasPlus ? localized("\(parent) is not on this diagram. Click the plus to add it.", bundle)
                 : localized("\(parent) is not on this diagram.", bundle),
-        ])
+        ]
+        if let evidence = key.evidence {
+            let standing = evidence.isConfirmed
+                ? localized("A person confirmed this relationship. No foreign key declares it.", bundle)
+                : localized("Likely relationship. No foreign key declares it.", bundle)
+            return [standing] + missing + reasons(evidence, for: key, in: model, bundle).map { $0 + "." }
+        }
+        let plan = planned(key.mark, bundle).map { [$0 + "."] } ?? []
+        guard constraint.isTargetKnown else { return plan }
+        let place = plan + missing
         if constraint.isEnforced == false { return place + [localized("The database does not enforce this key.", bundle)] }
 
         let isKnown = knownEnds(of: key, in: model)

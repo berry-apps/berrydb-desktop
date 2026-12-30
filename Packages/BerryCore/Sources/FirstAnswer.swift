@@ -12,9 +12,8 @@ package func boundedAnswer<Value: Sendable>(
     let first = FirstAnswer<Value?>()
     let working = Task { first.give(await work()) }
     let timer = Task {
-        let (seconds, attoseconds) = bound.components
         do {
-            try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds) / 1_000_000_000)
+            try await sleep(for: bound)
         } catch {
             // Cancelled because the work answered first.
             return
@@ -25,6 +24,13 @@ package func boundedAnswer<Value: Sendable>(
     let value = await first.value()
     timer.cancel()
     return value
+}
+
+/// Not `Task.sleep(for:)`, which can crash a release build of more than one
+/// module (https://github.com/swiftlang/swift/issues/86204).
+func sleep(for duration: Duration) async throws {
+    let (seconds, attoseconds) = duration.components
+    try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds) / 1_000_000_000)
 }
 
 /// `boundedAnswer` for work that can fail, which also ends with its caller.

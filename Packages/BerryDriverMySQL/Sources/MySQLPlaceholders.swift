@@ -89,6 +89,9 @@ enum MySQLPlaceholders {
 
         var quoting = Quoting.serverDefault
         var unfollowed: Unfollowed?
+        /// In which the server reads the text of a statement, in small
+        /// letters. MySQLNIO asks for utf8mb4 when it connects.
+        private(set) var characterSet = "utf8mb4"
 
         /// The session the server starts, for a connection never prepared.
         static let serverDefault = Session()
@@ -100,12 +103,28 @@ enum MySQLPlaceholders {
         init(sqlMode: String, characterSetClient: String) {
             quoting = Quoting(sqlMode: sqlMode)
             let modes = Set(sqlMode.split(separator: ",").map(String.init))
-            let characterSet = characterSetClient.lowercased()
+            characterSet = characterSetClient.lowercased()
             if let mode = ["MSSQL", "ORACLE"].first(where: modes.contains) {
                 unfollowed = .sqlMode(mode)
             } else if !Self.countedCharacterSets.contains(characterSet) {
                 unfollowed = .characterSet(characterSet)
             }
+        }
+
+        /// The form for a statement with values, which is `literals` when they
+        /// are written into it. Neither SQL mode of `Unfollowed` changes how
+        /// the server reads a string (`MySQLStringLiteral`).
+        ///
+        /// The driver sends UTF-8. Read in another character set, only the
+        /// bytes of ASCII stay the same letters, and in swe7 not all of those:
+        /// it is a set of seven bits with Swedish letters in the places of
+        /// `[`, `\`, `]` and the backtick
+        /// (https://dev.mysql.com/doc/refman/8.4/en/charset-we-sets.html).
+        func valueForm(literals: String) -> ValueForm {
+            guard unfollowed != nil else { return .parameters }
+            if ["utf8mb4", "utf8mb3", "utf8"].contains(characterSet) { return .literals }
+            let isReadAsSent = characterSet != "swe7" && literals.utf8.allSatisfy { $0 < 0x80 }
+            return isReadAsSent ? .literals : .neither(characterSet: characterSet)
         }
     }
 

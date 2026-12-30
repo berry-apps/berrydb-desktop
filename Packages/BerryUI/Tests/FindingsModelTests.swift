@@ -104,6 +104,56 @@ struct FindingsModelTests {
         #expect(titles(model) == ["\(FindingWords.name(.noPrimaryKey)): 2 of 4"])
     }
 
+    /// What has lost its effect stands with what is open, since nothing else
+    /// says so.
+    @Test func aDecisionThatDoesNotCountIsInSight() async throws {
+        let gone = FoundThings.decision("orders", "customer", "clients", confirmed: true)
+        let none = FoundThings.decision("orders", "customer", "customers", confirmed: false)
+        let known = FoundThings.decided([gone, none], in: FoundThings.shop)
+        #expect(known.unsettled.map { $0.problem } == [.noTarget] && known.standing.map { $0.isConfirmed } == [false])
+        let model = await loaded(FoundThings.report([], decided: 1, relationships: known))
+        #expect(model.decided.flatMap { $0.unsettled } == known.unsettled)
+        let unsettled = try #require(known.unsettled.first)
+        #expect(RelationshipText.title(unsettled) == "shop.orders.customer → shop.clients.id")
+        model.selection = model.decided.first?.id
+        #expect(model.selection != nil)
+        // No check found it, so it is not counted as a finding.
+        #expect(model.counts[.open] == nil && model.counts[.answered] == 1)
+        let report = try #require(model.report)
+        #expect(FindingsText.nothing(.open, in: report) == L("No finding is open. Each one was answered or set aside."))
+        model.search = "bills"
+        #expect(model.decided.isEmpty && model.selection == nil)
+        model.search = "orders"
+        model.filter = .answered
+        #expect(model.decided.flatMap { $0.standing }.map { $0.subject.target.table.name } == ["customers"])
+    }
+
+    /// The decision stays in the list, and is no longer one of those that the
+    /// assistant hears to have no key.
+    @Test func aKeyThatIsDeclaredLaterIsSaid() async {
+        let entry = FoundThings.decision("orders", "customer", "customers", confirmed: true)
+        let key = ForeignKeyConstraint(
+            source: TableRef(database: "shop", name: "orders"), target: TableRef(database: "shop", name: "customers"), ordinal: 0,
+            pairs: [.init(column: "customer", referencedColumn: "id")], isEnforced: true, isValidated: true
+        )
+        func known(_ keys: [TableRules.ForeignKey]) -> DecidedRelationships {
+            let shop = FoundThings.shop
+            let objects = shop.objects.map { object in
+                SchemaSnapshot.Object(
+                    key: object.key, definition: object.definition, rules: TableRules(foreignKeys: object.key.name == "orders" ? keys : [])
+                )
+            }
+            let now = SchemaSnapshot(
+                engine: shop.engine, version: shop.version, readAt: shop.readAt, schemas: shop.schemas, objects: objects, facts: shop.facts
+            )
+            return FoundThings.decided([entry], in: now)
+        }
+        let before = await loaded(FoundThings.report([], decided: 1, relationships: known([])))
+        #expect(before.forAssistant.confirmed == 1)
+        let after = await loaded(FoundThings.report([], decided: 1, relationships: known([TableRules.ForeignKey(key)])))
+        #expect(after.forAssistant.confirmed == 0 && after.report?.relationships?.standing.map { $0.isDeclared } == [true])
+    }
+
     @Test func aSearchFindsTablesAndOpensTheirChecks() async {
         let circle = FoundThings.circle(["a_first", "t150_parent"])
         let model = await loaded(FoundThings.report(Self.many + [circle]))
@@ -121,6 +171,40 @@ struct FindingsModelTests {
         // The rows are as they were before the search.
         model.search = ""
         #expect(rows(model) == [.check(.noPrimaryKey), .finding(circle.id)])
+    }
+
+    /// A check of its rows can be in it.
+    @Test func aFindingOpenedInASearchStaysOpenAfterIt() async {
+        let model = await loaded(FoundThings.report(Self.many)), first = FindingsModel.RowID.finding(Self.many[0].id)
+        model.search = "t001"
+        model.setOpen(first, true)
+        model.search = ""
+        #expect(model.isOpen(.check(.noPrimaryKey)) && model.isOpen(first) && rows(model).contains(first))
+    }
+
+    /// Outside a search only the first rows are listed.
+    @Test func aFindingBehindTheFirstRowsStaysInSight() async {
+        let model = await loaded(FoundThings.report(Self.many)), last = FindingsModel.RowID.finding(Self.many[213].id)
+        model.search = "t214"
+        model.setOpen(last, true)
+        model.search = ""
+        #expect(model.isOpen(last) && rows(model).contains(last))
+    }
+
+    /// It had no heading that anybody could have opened.
+    @Test func aLoneFindingStaysInSightBesideAnother() async throws {
+        let likely = FoundThings.likely("orders", "customer", to: "customers"), row = FindingsModel.RowID.finding(likely.id)
+        let place = try #require(RelationshipPlace(likely)), model = await loaded(FoundThings.report([likely]))
+        model.setOpen(row, true)
+        #expect(model.openRow(of: place) == row && model.holdsRow(of: place))
+        model.filter = .answered
+        #expect(model.openRow(of: place) == nil && model.holdsRow(of: place))
+        model.filter = .open
+        await model.load { _ in FoundThings.report([likely, FoundThings.likely("bills", "customer", to: "customers")]) }
+        #expect(rows(model).contains(.check(.likelyRelationship)) && model.openRow(of: place) == row)
+        // Whoever closes the heading closes its rows.
+        model.setOpen(.check(.likelyRelationship), false)
+        #expect(model.openRow(of: place) == nil && !model.holdsRow(of: place))
     }
 
     /// The keys would open and close it.

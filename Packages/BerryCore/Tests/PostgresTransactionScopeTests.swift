@@ -172,6 +172,33 @@ struct PostgresTransactionScopeTests {
         }
     }
 
+    /// The count before an import waits for the lock of another client until
+    /// its limit. Without the savepoint the COMMIT would be a rollback.
+    @Test(arguments: TestServer.postgresFamily)
+    func theTransactionSurvivesTheLimit(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            try await fixture.rows("CREATE TABLE \(other) (id INT)", on: fixture.observer)
+            for sql in ["BEGIN", "INSERT INTO \(fixture.table) VALUES (1)", "INSERT INTO \(other) VALUES (1), (2)"] {
+                try await fixture.rows(sql, on: fixture.session)
+            }
+            // Its own rows count as well.
+            let counted = try await QueryService.count(of: TableRef(name: other), on: fixture.session)
+            #expect(counted == 2)
+            try await fixture.rows("COMMIT", on: fixture.session)
+
+            for sql in ["BEGIN", "LOCK TABLE \(other) IN ACCESS EXCLUSIVE MODE"] { try await fixture.rows(sql, on: fixture.observer) }
+            for sql in ["BEGIN", "INSERT INTO \(fixture.table) VALUES (2)"] { try await fixture.rows(sql, on: fixture.session) }
+            let slow = try await within {
+                try await QueryService.count(of: TableRef(name: other), on: fixture.session, within: .milliseconds(200))
+            }
+            #expect(slow == nil)
+            try await fixture.rows("COMMIT", on: fixture.session)
+            for sql in ["ROLLBACK", "DROP TABLE \(other)"] { try await fixture.rows(sql, on: fixture.observer) }
+            #expect(try await fixture.savedIDs() == [[.int(1)], [.int(2)]])
+        }
+    }
+
     /// The person dropped the table in the transaction, and its details are
     /// asked for once more.
     @Test(arguments: TestServer.postgresFamily)

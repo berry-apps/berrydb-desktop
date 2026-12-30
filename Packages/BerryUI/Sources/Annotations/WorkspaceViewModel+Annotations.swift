@@ -146,8 +146,14 @@ extension WorkspaceViewModel {
     /// Every window on this store shows them, also one with the same
     /// connection.
     func noteAnnotationsChanged() {
-        for workspace in windowsOnTheStore where workspace !== self { workspace.annotationsRevision += 1 }
+        noteForOtherWindows()
         annotationsRevision += 1
+    }
+
+    /// The same for what this window shows already, such as the rows that it
+    /// counted.
+    func noteForOtherWindows() {
+        for workspace in windowsOnTheStore where workspace !== self { workspace.annotationsRevision += 1 }
     }
 
     // MARK: Who confirms
@@ -480,12 +486,12 @@ extension WorkspaceViewModel {
     private func askWhere(_ item: AnnotationEditor.Item, belongsOn object: SchemaObject) {
         guard let target = annotationTarget(in: object.catalog) else { return }
         let place = item.entry.place, column = item.spot.column, source = item.entry.source
-        var work = placingWork(in: target)
+        var work = placingWork(in: target, isGone: false)
         work.find = { [weak self] in
             guard let self, let open = await self.openAnnotations(target) else { throw AnnotationScreenText.NotKept.connection }
             return try await offMainActor {
                 let texts = try open.names.all().filter { text in
-                    text.place == place && text.state == .suggested && text.source == source && !text.field.isFinding
+                    text.place == place && text.state == .suggested && text.source == source && !text.field.isAnswer
                 }
                 return AnnotationPlacing.Found(rows: texts.isEmpty ? [] : [.init(place: place, texts: texts)], basis: nil)
             }
@@ -499,7 +505,7 @@ extension WorkspaceViewModel {
     }
 
     private func annotationPlacing(in target: AnnotationTarget, listsOthers: Bool = false) -> AnnotationPlacing {
-        var work = placingWork(in: target)
+        var work = placingWork(in: target, isGone: true)
         work.find = { [weak self] in
             guard let self, let open = await self.openAnnotations(target) else { throw AnnotationScreenText.NotKept.connection }
             guard let known = await self.knownSchema(of: target, engine: open.engine, collation: open.collation) else { return nil }
@@ -542,11 +548,14 @@ extension WorkspaceViewModel {
     }
 
     /// What every list of texts does with them.
-    private func placingWork(in target: AnnotationTarget) -> AnnotationPlacing.Work {
+    ///
+    /// - Parameter isGone: whether the table or column of a text is not there
+    ///   any more, so that a move says which new name it has.
+    private func placingWork(in target: AnnotationTarget, isGone: Bool) -> AnnotationPlacing.Work {
         var work = AnnotationPlacing.Work()
         work.move = { [weak self] row, new in
             let staying = try await self?.changeAnnotations(of: target, exactly: true) { names -> Int in
-                guard let database = row.database else { return try names.move(row.place, to: new, only: row.texts) }
+                guard let database = row.database else { return try names.move(row.place, to: new, only: row.texts, isRenamed: isGone) }
                 return try names.take(row.texts, from: database, to: new)
             }
             guard let count = staying else { throw AnnotationScreenText.NotKept.connection }
@@ -582,7 +591,7 @@ extension WorkspaceViewModel {
     /// The schema to look names up in. The recorded one counts only when it
     /// is of now: a name that it does not have could otherwise be one that was
     /// given since.
-    private func knownSchema(
+    func knownSchema(
         of target: AnnotationTarget, engine: SchemaSnapshot.Engine, collation: String?
     ) async -> (snapshot: SchemaSnapshot, basis: AnnotationBasis)? {
         let (store, profile, driver) = (target.store, target.profile, target.session.config.driver)

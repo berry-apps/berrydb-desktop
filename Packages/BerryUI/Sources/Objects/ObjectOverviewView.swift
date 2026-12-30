@@ -4,6 +4,9 @@ import BerryDriverKit
 import BerryGraph
 import SwiftUI
 
+/// The place of the panel of a count on the page.
+private struct CountPlace: Hashable {}
+
 /// The page of a table or view: what it is, its numbers, and its columns,
 /// indexes and keys. The lists are lazy, since a table can have more than a
 /// thousand columns and be referred to by as many others.
@@ -22,6 +25,11 @@ struct ObjectOverviewView<Missing: View>: View {
     @ViewBuilder let missing: Missing
     @Environment(\.isReadOnlyConnection) private var isReadOnly
     @State private var scroller = PageScroller()
+    /// Counts up with each click on the button, whose panel then comes into
+    /// view.
+    @State private var openedCounts = 0
+    @FocusState private var isCountFocused: Bool
+    @AccessibilityFocusState private var isCountSpoken: Bool
 
     private var object: SchemaObject { state.object }
 
@@ -59,6 +67,12 @@ struct ObjectOverviewView<Missing: View>: View {
             }
             // Its keys belong to the text while one is typed.
             .scrolledByKeys(scroller, isOn: state.names?.draft == nil)
+            // Below the facts it can be out of sight, and it grows once it
+            // is known what the count takes.
+            .onChange(of: [openedCounts, state.rowCount?.cost == nil ? 0 : 1]) {
+                guard state.rowCount != nil else { return }
+                Task { proxy.scrollTo(CountPlace()) }
+            }
             // Tab opens the text of a row that may not be made yet.
             .onChange(of: state.names?.draft?.spot) { _, spot in
                 guard let place = detail.columns.firstIndex(where: { $0.name == spot?.column }) else { return }
@@ -121,9 +135,39 @@ struct ObjectOverviewView<Missing: View>: View {
                     // Where there is no change to tell, one line is enough.
                     if let change, !change.tellsOfNumber { changeNote(change) }
                 }
+                if let count = state.rowCount {
+                    ReadingPanel(count, onClose: closeCount) { howCounted($0) }.bentoCard().id(CountPlace())
+                }
             }
         }
         .padding(.top, BerryTheme.Space.lg)
+    }
+
+    /// The keyboard goes back to where the panel was opened, which can be used
+    /// again only after the next drawing.
+    private func closeCount() {
+        state.closeRowCount()
+        Task { (isCountFocused, isCountSpoken) = (true, true) }
+    }
+
+    /// Without the number, which stands with the facts above. A count that
+    /// could not look at the table once more is worth as little as a sample,
+    /// but nobody chose one: why it ended stands above.
+    @ViewBuilder
+    private func howCounted(_ result: ReadingResult) -> some View {
+        if result.isOver, let number = result.number(.rows), number.value != nil {
+            VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+                if result.end == .finished { Text(verbatim: EvidenceText.summary(of: number.evidence)) }
+                if number.evidence.readFrom != nil, let note = Self.howRead(number.evidence) {
+                    Text(databaseText: note).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    static func howRead(_ evidence: Evidence) -> String? {
+        evidence.count == .sample ? EvidenceText.times(of: evidence) : EvidenceText.note(on: evidence)
     }
 
     @ViewBuilder
@@ -174,17 +218,17 @@ struct ObjectOverviewView<Missing: View>: View {
 
     private func factGrid(_ widths: ObjectListWidths, _ change: ObjectFact?) -> some View {
         let facts = facts + [change].compactMap(\.self).filter(\.tellsOfNumber)
-        let countHelp = ObjectText.countHelp(on: state.driver, holdsUpStatements: state.countHoldsUpStatements)
         let column = GridItem(.flexible(maximum: ObjectListWidths.widestFact), spacing: ObjectListWidths.gap, alignment: .topLeading)
         return LazyVGrid(
             columns: Array(repeating: column, count: widths.factColumns(for: facts.count)), alignment: .leading, spacing: BerryTheme.Space.md
         ) {
             ForEach(facts) { fact in
-                ObjectFactView(fact: fact, pageReadAt: state.readAt, countHelp: countHelp, isUsable: isUsable) { action in
-                    switch action {
-                    case .count: state.countRows()
-                    case .stopCounting: state.stopCounting()
-                    }
+                ObjectFactView(
+                    fact: fact, pageReadAt: state.readAt, canCount: isUsable && detail != nil && state.rowCount == nil,
+                    isCountFocused: $isCountFocused, isCountSpoken: $isCountSpoken
+                ) {
+                    state.countRows()
+                    openedCounts += 1
                 }
             }
         }
@@ -228,7 +272,8 @@ struct ObjectOverviewView<Missing: View>: View {
 
     private var facts: [ObjectFact] {
         ObjectText.facts(
-            of: object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted, passed: state.passedRows
+            of: object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted, passed: state.passedRows,
+            counted: state.counted, columns: detail?.columns, canCount: state.canCountRows
         )
     }
 
@@ -439,9 +484,10 @@ private struct ObjectFactView: View {
     let fact: ObjectFact
     /// The time that the line at the bottom says.
     let pageReadAt: Date?
-    let countHelp: String
-    let isUsable: Bool
-    let onAction: (ObjectFact.Action) -> Void
+    let canCount: Bool
+    let isCountFocused: FocusState<Bool>.Binding
+    let isCountSpoken: AccessibilityFocusState<Bool>.Binding
+    let onCount: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -455,24 +501,26 @@ private struct ObjectFactView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let action = fact.action { button(action) }
-        }
-    }
-
-    @ViewBuilder
-    private func button(_ action: ObjectFact.Action) -> some View {
-        Group {
-            switch action {
-            case .count:
-                Button(fact.value == nil ? L("Count Rows") : L("Count Again")) { onAction(.count) }
-                    .help(countHelp)
-                    .disabled(!isUsable)
-            case .stopCounting:
-                Button(L("Stop Counting")) { onAction(.stopCounting) }
+            ForEach(Array(fact.others.enumerated()), id: \.offset) { _, other in
+                if let evidence = other.evidence {
+                    EvidenceButton(evidence: evidence, text: other.text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    MarkedNote(mark: nil, text: other.text)
+                }
+            }
+            if fact.action == .count {
+                Button(L("Count Rows…"), action: onCount)
+                    .help(L("Shows first what a count of the rows takes"))
+                    .disabled(!canCount)
+                    .focused(isCountFocused)
+                    .accessibilityFocused(isCountSpoken)
+                    .buttonStyle(.link)
+                    .font(.caption)
             }
         }
-        .buttonStyle(.link)
-        .font(.caption)
     }
 
     private var words: some View {

@@ -17,6 +17,12 @@ import Testing
 struct WorkspaceReadOnlyConnectionTests {
     private let store = TemporaryStoreFile()
 
+    /// The latest result of a reading.
+    @MainActor
+    private final class Seen {
+        var last: ReadingResult?
+    }
+
     private func tempDatabase() -> URL {
         let path = NSTemporaryDirectory() + "berry-readonly-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
@@ -71,6 +77,51 @@ struct WorkspaceReadOnlyConnectionTests {
             Issue.record("a closed session got a connection again")
             return
         }
+    }
+
+    /// The session has no tunnel and no transaction, so it stays open. Its
+    /// reading would go on where nobody sees it.
+    @Test func aReadingOfATableEndsWithTheLastWindow() async throws {
+        defer { store.remove() }
+        let (viewModel, session) = try await openWorkspace()
+        let (seen, reading) = try await startEndlessReading(on: session)
+
+        viewModel.closeWorkspace()
+        await viewModel.closingGraphWork?.value
+
+        await reading.value
+        #expect(seen.last?.end == .early(.stopped))
+        #expect(seen.last?.number(.rows)?.value == nil)
+    }
+
+    /// While windows are open. The server would go on with it.
+    @Test func quittingEndsAReadingOfATable() async throws {
+        defer { store.remove() }
+        let (viewModel, session) = try await openWorkspace()
+        let (seen, reading) = try await startEndlessReading(on: session)
+
+        await WorkspaceViewModel.shutDown([viewModel], in: ConnectionManager(), within: .seconds(100))
+
+        await reading.value
+        #expect(seen.last?.end == .early(.stopped))
+    }
+
+    /// Returns once the reading has begun.
+    private func startEndlessReading(on session: Session) async throws -> (Seen, Task<Void, Never>) {
+        try await runInEditor(
+            "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n", on: session
+        )
+        let results = BoundedReader(session: session).run(
+            TableReading(table: TableRef(name: "endless"), measures: [.rows]), as: .whole,
+            within: ReadingLimits(statement: .seconds(600), run: .seconds(600), rests: false)
+        )
+        let seen = Seen()
+        let reading = Task { @MainActor in
+            for await result in results { seen.last = result }
+        }
+        await waitUntil("the first result") { seen.last != nil }
+        #expect(seen.last?.isOver == false)
+        return (seen, reading)
     }
 
     @Test func openingAnotherConnectionClosesTheOldSessionsOne() async throws {

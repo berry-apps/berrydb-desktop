@@ -287,6 +287,40 @@ struct RecordedSchemaServerTests {
         }
     }
 
+    /// The numbers of a table are kept with the mark of its columns as they
+    /// are read for its page, and compared with the stored schema later.
+    @Test(arguments: pastServers)
+    func aStoredSchemaGivesTheSameMark(server: TestServer) async throws {
+        try await withShop(on: server) { place in
+            let table = "\(Self.schema).buyer"
+            // Types whose text has a length, a scale, a schema or a list.
+            let added: [String] = switch place.driver {
+            case .postgres: [
+                "CREATE TYPE \(Self.schema).mood AS ENUM ('sad', 'ok')",
+                "ALTER TABLE \(table) ADD price numeric(9,2), ADD seen timestamp(3) with time zone, ADD mood \(Self.schema).mood, ADD tags text[]",
+            ]
+            case .sqlserver: ["ALTER TABLE \(table) ADD price decimal(9,2), seen datetime2(3), note nvarchar(max), born date, mail sysname NULL"]
+            default: [
+                "ALTER TABLE \(table) ADD price decimal(9,2) unsigned, ADD seen datetime(3), ADD mood enum('sad', 'it''s ok'), ADD big bigint unsigned",
+            ]
+            }
+            try await place.exec(added)
+            _ = try await place.record()
+            let stored = try RecordedSchemaReader(store: place.store).latest(profileID: place.profile, driver: place.driver)
+            let read = try await place.now()
+            #expect(stored.objects.count >= 3 && stored.objects.count == read.objects.count)
+            for object in stored.objects + read.objects {
+                let table = TableRef(database: object.key.database, name: object.key.name)
+                let columns = try await place.session.connection.introspector.tableDetail(table).columns
+                let mark = Measurements.mark(of: object)
+                #expect(
+                    mark == Measurements.mark(of: columns),
+                    "\(table.name): \(object.definition?.columns.map(\.type) ?? []), \(columns.map { $0.exactType ?? $0.declaredType })"
+                )
+            }
+        }
+    }
+
     /// A name is confirmed against what is read of one table, and compared
     /// with the stored schema later.
     @Test(arguments: pastServers)

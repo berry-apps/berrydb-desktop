@@ -9,8 +9,10 @@ public enum AnnotationScreenText {
         switch field {
         case .displayName: L("Name")
         case .description: L("Description")
-        // Of a later version of the app, in its own word.
-        default: field.check.map { FindingWords.name($0) } ?? field.rawValue
+        case .refersTo: L("Refers to")
+        case .refersNotTo: L("Does not refer to")
+        // The word of a field that is not known is for the store and for files.
+        default: field.check.map { FindingWords.name($0) } ?? L("Text of a newer version")
         }
     }
 
@@ -45,6 +47,8 @@ public enum AnnotationScreenText {
         let day = date(entry.changedAt)
         switch entry.state {
         case .confirmed: return entry.author.map { L("Confirmed by \($0) on \(day)") } ?? L("Confirmed on \(day)")
+        case .dismissed where entry.field == .refersNotTo:
+            return entry.author.map { L("Ruled out by \($0) on \(day)") } ?? L("Ruled out on \(day)")
         case .dismissed: return entry.author.map { L("Set aside by \($0) on \(day)") } ?? L("Set aside on \(day)")
         case .suggested: return L("Suggested on \(day)")
         default: return day

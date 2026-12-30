@@ -159,14 +159,17 @@ public enum FindingWords {
     // MARK: Names
 
     /// A name of the database, without characters that turn the text around it.
-    private static func shown(_ name: String?) -> String { AnnotationText.shown(name ?? "") }
+    static func shown(_ name: String?) -> String { AnnotationText.shown(name ?? "") }
 
     private static func shown(_ names: [String]) -> String { firstNames(names.map { shown($0) }) }
 
     /// Another table in a sentence about `finding`.
-    private static func shown(_ table: TableRef, beside finding: Finding) -> String {
-        guard let schema = table.database, schema != finding.table.database else { return shown(table.name) }
-        return shown(schema) + "." + shown(table.name)
+    private static func shown(_ table: TableRef, beside finding: Finding) -> String { shown(table, from: finding.table.database) }
+
+    /// A table in a sentence about one of `schema`.
+    static func shown(_ table: TableRef, from schema: String?) -> String {
+        guard let other = table.database, other != schema else { return shown(table.name) }
+        return shown(other) + "." + shown(table.name)
     }
 
     private static func shown(_ column: String, of table: TableRef, beside finding: Finding) -> String {
@@ -498,7 +501,7 @@ public enum FindingWords {
         case .onlyWhenAsked: text("Not counted, because other statements of this connection would have to wait")
         case .readsWholeTable: text("Not counted, because the server would read the whole table")
         case .tookTooLong:
-            isPartial ? text("Counted up to here, then stopped after a second") : text("Not counted, because it takes more than a second")
+            isPartial ? text("Counted up to here, then stopped because it took too long") : text("Not counted, because it took too long")
         case .stopped: isPartial ? text("Counted up to here, then stopped") : text("The count was stopped")
         case .runsView: text("Not counted, because that would run the view")
         case .viewHoldsNoRows: text("A view holds no rows of its own")
@@ -508,6 +511,15 @@ public enum FindingWords {
         case .missingRight(let right): text("This login lacks \(right), so the server does not give this.")
         case .serverDoesNotCount(let setting): text("The server does not count this: \(setting)")
         case .engineHasNone: text("This kind of database does not record this")
+        case .stoppedByServer:
+            isPartial ? text("Counted up to here, then the server stopped the statement") : text("The server stopped the statement")
+        case .connectionLost:
+            isPartial ? text("Counted up to here, then the connection was lost") : text("The connection to the server was lost")
+        case .cannotCompare: text("The two columns compare text by different rules, so they were not compared")
+        case .serverError(let code?):
+            isPartial ? text("Counted up to here, then the server reported error \(code)") : text("The server reported error \(code)")
+        case .serverError(nil):
+            isPartial ? text("Counted up to here, then the server reported an error") : text("The server reported an error")
         case .overLimit(let most):
             text("BerryDB found no right to the whole database for this login, so it asks for tables one by one, at most \(most) in one reading.")
         case .unknown: text("The reason is not known to this version of BerryDB")

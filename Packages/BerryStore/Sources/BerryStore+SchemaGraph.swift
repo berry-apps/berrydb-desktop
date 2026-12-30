@@ -1479,12 +1479,13 @@ extension BerryStore {
     static let schemaTables = [
         "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
         "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
-        "schema_stats_series", "schema_stats_failure",
+        "schema_stats_series", "schema_stats_failure", "measurement",
     ]
 
     /// Removes everything the store holds about a profile's schema: versions,
-    /// relations, statistics, change rows, harvest state and name embeddings.
-    /// `deleteProfile` runs it in the same transaction as the profile row.
+    /// relations, statistics, numbers read from the rows, change rows, harvest
+    /// state and name embeddings. `deleteProfile` runs it in the same
+    /// transaction as the profile row.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
         for table in schemaTables {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
@@ -1495,6 +1496,9 @@ extension BerryStore {
     /// Deletes the rows whose connection or stored schema is gone. A version of
     /// the app that does not know these tables leaves them. Writes nothing when
     /// there are none.
+    ///
+    /// `measurement` is not among them: rows can be counted before a schema is
+    /// stored, so a number without a state need not be left over.
     static func deleteOrphanedSchemaRows(_ db: Database) throws {
         for table in [
             "schema_object_rules", "schema_rules_change", "schema_view_sources", "schema_rules_version", "schema_catalog_facts",

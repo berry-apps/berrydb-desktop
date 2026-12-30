@@ -21,7 +21,9 @@ final class ObjectServer: @unchecked Sendable {
         var history: ObjectHistory?
         /// The person has a transaction open.
         var isTransactionOpen = false
-        /// Why the rows are not counted unless somebody asks for it.
+        /// Counts that are in the store.
+        var counted: [Measurements.Kept]?
+        /// Why the rows are not counted as the page opens.
         var countRefusal: ObjectReader.Refusal?
         /// How many rows a count says it has passed when it ends.
         var passedRows: Int64?
@@ -44,7 +46,7 @@ final class ObjectServer: @unchecked Sendable {
     /// Those that were asked on the connection of the open transaction.
     var askedInTransaction: [Question] { lock.withLock { inTransaction } }
 
-    /// How often a count was begun that nobody asked for, and refused.
+    /// How often a count was refused.
     var refusedCounts: Int { lock.withLock { refusals } }
 
     var isTransactionOpen: Bool { lock.withLock { answers.isTransactionOpen } }
@@ -87,8 +89,8 @@ final class ObjectServer: @unchecked Sendable {
         return lock.withLock { answers }
     }
 
-    private func count(_ access: ObjectReader.Access, isAsked: Bool) async throws -> TableStats {
-        if let refusal = lock.withLock({ answers.countRefusal }), !isAsked {
+    private func count(_ access: ObjectReader.Access) async throws -> TableStats {
+        if let refusal = lock.withLock({ answers.countRefusal }) {
             let given = lock.withLock { () -> Answers in
                 refusals += 1
                 return answers
@@ -106,10 +108,11 @@ final class ObjectServer: @unchecked Sendable {
             detail: { _, access in try await self.ask(.detail, access).detail },
             foreignKeys: { _, access in try await self.ask(.keys, access).keys },
             rules: { _, access in try await self.ask(.rules, access).rules },
-            stats: { _, access, isAsked in try await self.count(access, isAsked: isAsked) },
+            stats: { _, access in try await self.count(access) },
             definition: { _, access in try await self.ask(.definition, access).definition },
             isListed: { _, access in try await self.ask(.listing, access).isListed },
-            history: { _ in self.lock.withLock { self.answers.history } }
+            history: { _ in self.lock.withLock { self.answers.history } },
+            counted: { _ in self.lock.withLock { self.answers.counted } }
         )
     }
 }

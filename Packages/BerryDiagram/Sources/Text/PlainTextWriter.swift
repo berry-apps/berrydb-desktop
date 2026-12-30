@@ -71,7 +71,7 @@ public struct PlainTextWriter: Sendable {
         }
         lines += (keys[table.index] ?? []).map { "  " + line($0) }
         for guess in guesses[table.index] ?? [] {
-            lines.append("  likely, not declared as a foreign key: \(Self.names(guess.constraint.pairs.map(\.column))) refers to \(target(of: guess))")
+            lines.append("  \(guess.standing), not declared as a foreign key: \(Self.names(guess.constraint.pairs.map(\.column))) refers to \(target(of: guess))")
         }
         let referring = children[table.index] ?? []
         if !referring.isEmpty {

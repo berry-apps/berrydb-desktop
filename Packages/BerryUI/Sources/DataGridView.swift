@@ -297,9 +297,11 @@ public struct DataGridView: NSViewRepresentable {
         /// Whether a cell has an input of its own. A value that is only named,
         /// since no driver reads its type, is replaced as text.
         private func hasInput(row: Int, column: Int) -> Bool {
-            guard inputs.indices.contains(column), let input = inputs[column]?.input, let buffer else { return false }
-            switch input {
-            case .text, .number: guard parent?.references != nil, parent?.foreignKeyTarget?(column) != nil else { return false }
+            guard inputs.indices.contains(column), let input = inputs[column], let buffer else { return false }
+            switch input.input {
+            case .text, .number:
+                let refersToRows = parent?.references != nil && parent?.foreignKeyTarget?(column) != nil
+                guard refersToRows || !input.offered.isEmpty else { return false }
             default: break
             }
             guard row < buffer.rowCount, case .unknown = buffer.rows[row][column] else { return true }
@@ -353,7 +355,8 @@ public struct DataGridView: NSViewRepresentable {
             let model = CellInputModel(
                 column: buffer.columns[column].name, input: input.input, opened: value.displayString,
                 isUnset: isAppended && parent.unsetText?(row, column) != nil, takesNull: input.isNullable,
-                defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem, references: references
+                defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem, references: references,
+                offered: input.offered, isBlankFilled: input.isBlankFilled
             ) { answer in
                 staging.problem(ofRow: row, stamp) {
                     switch answer {

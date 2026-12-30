@@ -121,8 +121,9 @@ struct KeyDecodingPoolTests {
     }
 }
 
-/// How long a watchdog or a wait in these tests allows before giving up.
-let loadAllowance: Double = 120
+/// How long a watchdog or a wait in these tests allows before giving up. In a
+/// full test run on a 3-core runner, one of them took 143 seconds.
+let loadAllowance: Double = 600
 
 /// A job that blocks its thread until released, and is released anyway
 /// after `loadAllowance`.
