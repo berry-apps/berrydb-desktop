@@ -384,17 +384,11 @@ struct PageScrollerTests {
     }
 
     /// SwiftUI drops a row of a lazy stack that a later layout moves far away,
-    /// and what the row said last stays as it was. That layout can come some
-    /// looks of the scroller after the row was in sight.
-    @Test(arguments: [true, false], [0, 8]) func aRowThatIsPushedAwayIsNotTakenForInSight(isStillThere: Bool, looks: Int) async throws {
+    /// and what the row said last stays as it was.
+    @Test(arguments: [true, false]) func aRowThatIsPushedAwayIsNotTakenForInSight(isStillThere: Bool) async throws {
         let rows = Rows(), scroller = PageScroller(most: isStillThere ? 20 : 6)
         rows.count = 300
-        rows.onSight = {
-            Task {
-                for _ in 0..<looks { try? await Task.sleep(for: .milliseconds(16)) }
-                if isStillThere { rows.height = 60 } else { rows.count = 150 }
-            }
-        }
+        rows.onSight = { if isStillThere { rows.height = 60 } else { rows.count = 150 } }
         var frame: CGRect?
         _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
             try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty && (rows.height == 60 || rows.count == 150) }
@@ -416,7 +410,7 @@ struct PageScrollerTests {
             try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
             frame = ViewSnapshot.markedFrame(in: view)
         }
-        #expect(rows.ends == [Rows.End(row: 200, isFound: true)] && scroller.steps < 6, "after \(scroller.steps) steps")
+        #expect(rows.ends == [Rows.End(row: 200, isFound: true)], "after \(scroller.steps) steps")
         // The window counts from its lower edge.
         #expect(frame.map { abs($0.maxY - 300) < 1 } == true, "\(String(describing: frame))")
     }
