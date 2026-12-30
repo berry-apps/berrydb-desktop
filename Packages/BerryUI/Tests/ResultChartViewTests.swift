@@ -276,8 +276,9 @@ struct ResultChartPictures {
     }
 
     @Test func manyRowsAndManyGroups() async throws {
-        let rows: [[BerryValue]] = (0 ..< 100_000).map {
-            [.int(Int64($0)), .text("group \($0 % 40)"), .double(Double(($0 * 7919) % 977) + Double($0) / 500), .null]
+        let rows = (0 ..< 100_000).map { (row: Int) -> [BerryValue] in
+            let value: Double = Double((row * 7919) % 977) + Double(row) / 500
+            return [.int(Int64(row)), .text("group \(row % 40)"), .double(value), .null]
         }
         let clock = ContinuousClock()
         let start = clock.now

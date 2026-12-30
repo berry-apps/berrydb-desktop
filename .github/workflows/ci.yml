@@ -227,7 +227,7 @@ concurrency:
   cancel-in-progress: true
 
 # The checks run in two macOS jobs that need nothing from each other, and
-# `result` reports for both. `test` is the longer one, about 50 minutes to 20,
+# `result` reports for both. `test` is the longer one, about 55 minutes to 20,
 # so a third macOS job for the guard scripts would not bring the result
 # forward. It would use another of the five macOS jobs GitHub runs at once for
 # an account
@@ -240,7 +240,7 @@ jobs:
   test:
     name: Build and test suite
     runs-on: macos-15
-    # The steps need about 50 minutes: 20 for the build and 27 for the tests.
+    # The steps need about 55 minutes: 25 for the build and 27 for the tests.
     # scripts/run-test-suite.sh ends a hung test run within 13 minutes of its
     # last output, and the limit leaves room for that and for a slow runner.
     timeout-minutes: 75
@@ -303,9 +303,8 @@ jobs:
 
       - name: Build BerryDB and its tests
         # One build for the steps below, of every target: the app, its helpers
-        # and the tests. `swift test` has build settings of its own, so after
-        # `swift build -c debug` it compiled every module a second time, 15 to
-        # 18 minutes on this runner; the test step is told to build nothing.
+        # and the tests, 25 minutes on this runner. The test step is told to
+        # build nothing, so its watchdog sees only tests.
         # bash, so that a failed build fails the step through the pipe.
         shell: bash
         run: |
