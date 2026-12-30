@@ -83,7 +83,9 @@ struct WriteLockTests {
     @Test(arguments: [CSVImporter.Mode.add, .update(key: ["id"])])
     func anImportWaitsForAnotherWriter(mode: CSVImporter.Mode) async throws {
         try await onOneFile(setup: Self.setup) { user, other, _ in
-            _ = try await BackupRoundTrip.rows("PRAGMA busy_timeout = 30000", on: user)
+            // The COMMIT below ends the wait. Beside all other tests it can come
+            // minutes later, and until then the import has to go on waiting.
+            _ = try await BackupRoundTrip.rows("PRAGMA busy_timeout = 280000", on: user)
             for sql in ["BEGIN IMMEDIATE", "INSERT INTO t VALUES (9, 'x')"] { _ = try await BackupRoundTrip.rows(sql, on: other) }
             let running = Task { try await importRows(mode, on: user) }
             try await until { user.gate.running == .csvImport }
