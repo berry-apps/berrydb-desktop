@@ -328,7 +328,13 @@ struct PageScrollerTests {
         }
 
         var count = 10
+        /// Of most rows before the wanted one.
+        var height: CGFloat = 20
+        /// Runs once the wanted row was in sight for the first time.
+        var onSight: (() -> Void)?
         var wanted: Int? = 200
+        var wantedHeight: CGFloat = 20
+        var anchor: UnitPoint? = .center
         var ends: [End] = []
     }
 
@@ -342,14 +348,23 @@ struct PageScrollerTests {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(0..<rows.count, id: \.self) { row in
-                            Text(verbatim: "\(row)").frame(height: row < 10 ? 120 : 20).comesIntoSight(as: row, of: scroller)
+                            Text(verbatim: "\(row)").frame(height: row == rows.wanted ? rows.wantedHeight : row < 10 ? 120 : row < 190 ? rows.height : 20)
+                                .background { if row == rows.wanted { ViewSnapshot.Marker() } }
+                                .comesIntoSight(as: row, of: scroller)
+                                .onGeometryChange(for: Bool.self) { view in
+                                    view.bounds(of: .scrollView).map { $0.minY <= 0 && $0.maxY >= view.size.height } ?? false
+                                } action: { isInSight in
+                                    guard isInSight, row == rows.wanted, let onSight = rows.onSight else { return }
+                                    rows.onSight = nil
+                                    onSight()
+                                }
                         }
                     }
                 }
                 .scrolledByKeys(scroller)
                 .task(id: rows.wanted) {
                     guard let row = rows.wanted else { return }
-                    let isFound = await scroller.bring(row, anchor: .center, by: proxy)
+                    let isFound = await scroller.bring(row, anchor: rows.anchor, by: proxy)
                     rows.ends.append(Rows.End(row: row, isFound: isFound))
                 }
             }
@@ -366,6 +381,38 @@ struct PageScrollerTests {
             try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
         }
         #expect(rows.ends == [Rows.End(row: 200, isFound: most > 1)], "after \(scroller.steps) steps")
+    }
+
+    /// SwiftUI drops a row of a lazy stack that a later layout moves far away,
+    /// and what the row said last stays as it was.
+    @Test(arguments: [true, false]) func aRowThatIsPushedAwayIsNotTakenForInSight(isStillThere: Bool) async throws {
+        let rows = Rows(), scroller = PageScroller(most: isStillThere ? 20 : 6)
+        rows.count = 300
+        rows.onSight = { if isStillThere { rows.height = 60 } else { rows.count = 150 } }
+        var frame: CGRect?
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty && (rows.height == 60 || rows.count == 150) }
+            try await Task.sleep(for: .milliseconds(50))
+            view.layoutSubtreeIfNeeded()
+            frame = ViewSnapshot.markedFrame(in: view)
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: isStillThere)] && rows.onSight == nil, "after \(scroller.steps) steps")
+        let isInSight = frame.map { $0.minY >= 0 && $0.maxY <= 300 } ?? false
+        #expect(isInSight == isStillThere, "\(String(describing: frame)) after \(scroller.steps) steps")
+    }
+
+    /// Its top is where a person begins to read, and the page stays there.
+    @Test func aRowHigherThanThePageIsShownFromItsTop() async throws {
+        let rows = Rows(), scroller = PageScroller()
+        (rows.count, rows.wantedHeight, rows.anchor) = (300, 700, nil)
+        var frame: CGRect?
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
+            frame = ViewSnapshot.markedFrame(in: view)
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: true)], "after \(scroller.steps) steps")
+        // The window counts from its lower edge.
+        #expect(frame.map { abs($0.maxY - 300) < 1 } == true, "\(String(describing: frame))")
     }
 
     /// Neither does it wait for a layout that does not come.

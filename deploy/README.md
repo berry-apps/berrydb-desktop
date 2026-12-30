@@ -172,7 +172,7 @@ make upload PYTHON=.venv-release/bin/python
 
 ### Debug symbols
 
-A crash report names a place in the app as an offset and the UUID of the build. The shipped binary turns that into the name of a function; the file and the line are in the debug symbols (dSYM), which can be made only while the object files of that build exist. `release.sh` and `app-store.sh` therefore collect them right after `swift build` with `deploy/symbols.sh`, compare their UUID with the signed app, and stop when there are none or they belong to another build. The zip lies beside the bundle, `dist/BerryDB-<version>-<build>-direct.dSYM.zip` or `…-app-store.dSYM.zip`, and is in neither the DMG nor the `.pkg`.
+A crash report names a place in the app as an offset and the UUID of the build. The debug symbols (dSYM) turn that into a function, a file and a line. The shipped binary has no names of local symbols, and the dSYM can be made only while the object files of that build exist. `release.sh` and `app-store.sh` therefore collect them right after `swift build` with `deploy/symbols.sh`, compare their UUID with the signed app, and stop when there are none or they belong to another build. The zip lies beside the bundle, `dist/BerryDB-<version>-<build>-direct.dSYM.zip` or `…-app-store.dSYM.zip`, and is in neither the DMG nor the `.pkg`.
 
 Both workflows keep it as an artifact, `berrydb-symbols-direct-…` and `berrydb-symbols-app-store-…`: 90 days for a build that is published or uploaded, the longest GitHub allows for a public repository, and 3 days for a dry run. A build is in use for longer than that, so download the artifacts of each release and keep them (`gh run download <run id> --pattern 'berrydb-symbols-*'`).
 

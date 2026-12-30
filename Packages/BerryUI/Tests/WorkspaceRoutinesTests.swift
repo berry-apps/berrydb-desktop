@@ -798,8 +798,9 @@ struct WorkspaceRoutinesTests {
 
 extension WorkspaceViewModel {
     /// Waits for the readings of routines that this window has asked for, and
-    /// for what follows from them in it.
+    /// for what follows from them in it. One that begins meanwhile can be the
+    /// one that reads, and those before it then find nothing left to do.
     func untilRoutinesAreRead() async {
-        for reading in routineReadings.values { _ = await reading.value }
+        while let reading = routineReadings.values.first { _ = await reading.value }
     }
 }

@@ -240,7 +240,8 @@ extension AIPanelControllerBalanceTests {
                 .otherModels, .untracked,
             ])
             #expect(segments.map(\.value) == [600, 500, 400, 300, 300, 0])
-            #expect(Wallet.segmentFractions(of: wallet) == [0.2, 500.0 / 3_000, 400.0 / 3_000, 0.1, 0.1, 0])
+            let fractions: [Double] = [0.2, 500.0 / 3_000, 400.0 / 3_000, 0.1, 0.1, 0]
+            #expect(Wallet.segmentFractions(of: wallet) == fractions)
             #expect(WalletUsageBar.legendEntries(of: wallet).map(\.label).last == L("Other models"))
             #expect(WalletUsageBar.legendEntries(of: wallet).count == 5)
         }

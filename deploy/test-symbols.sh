@@ -18,7 +18,7 @@ fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
 # the binary, as SwiftPM does.
 build_exe() {
   local name="$1" code="$2"; shift 2
-  printf 'int main(void) { return %s; }\n' "$code" > "$TMP/$name.c"
+  printf 'static __attribute__((noinline)) int part(void) { return %s; } int main(void) { return part(); }\n' "$code" > "$TMP/$name.c"
   clang -mmacosx-version-min=15.0 "$@" -c -o "$TMP/$name.o" "$TMP/$name.c"
   clang -mmacosx-version-min=15.0 -Wl,-headerpad_max_install_names -o "$TMP/$name" "$TMP/$name.o"
 }
@@ -49,6 +49,25 @@ make_symbols "$TMP/BerryApp" "$DSYM" > "$TMP/out" 2>&1 && [ -d "$DSYM" ] \
 mkdir -p "$BUNDLE/Contents/MacOS"
 cp "$TMP/BerryApp" "$BUNDLE/Contents/MacOS/BerryDB"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$BUNDLE/Contents/MacOS/BerryDB" 2>/dev/null
+
+# The lines of scripts/make_app.sh that remove the names of local symbols, cut
+# out of it, since it packages a whole build.
+awk '/^if \[ "\$CONFIG" = release \] && .*; then$/ { inside = 1 } inside { print } inside && /^fi$/ { exit }' \
+  "$ROOT/scripts/make_app.sh" > "$TMP/strip-block.sh"
+strip_for() { CONFIG="$1" APP="$2" sh -eu "$TMP/strip-block.sh" > "$TMP/out" 2>&1; }
+strip_for_shown() { CONFIG=release APP="$1" sh -eu "$TMP/strip-block.sh"; }
+has_local_symbol() { nm "$BUNDLE/Contents/MacOS/BerryDB" | grep ' t _part$' >/dev/null; }
+strip_for debug "$BUNDLE" && has_local_symbol \
+  && pass "a debug bundle keeps the names of its local symbols" \
+  || fail "a debug bundle keeps the names of its local symbols" "$(cat "$TMP/out")"
+BERRYDB_KEEP_LOCAL_SYMBOLS=1 strip_for release "$BUNDLE" && has_local_symbol \
+  && pass "a bundle for measuring keeps them when asked" \
+  || fail "a bundle for measuring keeps them when asked" "$(cat "$TMP/out")"
+strip_for release "$BUNDLE" && [ -s "$TMP/strip-block.sh" ] && ! has_local_symbol \
+  && pass "a release bundle has no names of local symbols" \
+  || fail "a release bundle has no names of local symbols" "$(cat "$TMP/out")"
+expect_refusal "packaging stops when they cannot be removed" "could not remove the local symbols" strip_for_shown "$TMP/absent"
+
 codesign --force --options runtime --sign - "$BUNDLE/Contents/MacOS/BerryDB" 2>/dev/null
 SHIPPED="$(find "$BUNDLE" -type f -exec shasum {} +)"
 keep_symbols "$DSYM" "$BUNDLE/Contents/MacOS/BerryDB" > "$TMP/out" 2>&1 \

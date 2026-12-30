@@ -533,11 +533,13 @@ struct SQLSecretRedactorTests {
         _ text: (Int) -> String, pieces: Int = 2_000, redact: (String) -> String = { SQLSecretRedactor.redact($0, driver: .mysql) }
     ) {
         let clock = ContinuousClock()
-        func time(_ count: Int) -> Duration {
-            let long = text(count)
-            return (0..<3).map { _ in clock.measure { _ = redact(long) } }.min() ?? .zero
-        }
-        let short = time(pieces), long = time(pieces * 8)
+        func time(_ text: String) -> Duration { clock.measure { _ = redact(text) } }
+        let shortText = text(pieces), longText = text(pieces * 8)
+        let short = (0..<3).map { _ in time(shortText) }.min() ?? .zero
+        // The long text costs the most, so it is read again only when another
+        // program may have slowed the reading before.
+        var long = time(longText)
+        for _ in 0..<2 where long >= short * 32 { long = min(long, time(longText)) }
         #expect(long < short * 32, "\(short), then \(long)")
     }
 
