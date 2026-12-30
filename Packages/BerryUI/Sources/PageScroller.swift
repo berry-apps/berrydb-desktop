@@ -77,6 +77,10 @@ final class PageScroller {
     /// made yet, from those that it has made. One scroll can end beside the
     /// view, and the same scroll ends there each time. So as soon as the view
     /// is made, the page moves by the distance that is left.
+    ///
+    /// A later layout, with better guesses, can move the view far away again.
+    /// The stack then drops it, and what it said last stays as it was. So the
+    /// way ends with a step that moved nothing and in which the view spoke.
     /// - Returns: whether it is in sight, or nil when the task was cancelled,
     ///   or the page was moved or sent elsewhere on the way.
     @discardableResult
@@ -99,7 +103,7 @@ final class PageScroller {
                 stop()
                 return nil
             }
-            guard isThere else { continue }
+            guard isThere, extent == start else { continue }
             stop()
             return true
         }
@@ -110,19 +114,16 @@ final class PageScroller {
     /// Waits until the page is laid out after a step and has come to rest.
     /// The looks are counted and not the time, since a busy machine comes to a
     /// layout later. They also end where none comes: a scroll to where the
-    /// page stands already moves nothing. The view has to be in sight in two
-    /// looks in a row, since rows above it that become higher can still push
-    /// it away after the first.
+    /// page stands already moves nothing.
     private func isInSight(after step: Int, from start: Extent) async -> Bool {
-        var last = start, isLaidOut = false, wasInSight = false
+        var last = start, isLaidOut = false
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, goal != nil, steps == step else { return false }
             if extent != last {
-                (last, isLaidOut, wasInSight) = (extent, true, false)
+                (last, isLaidOut) = (extent, true)
             } else if isWholeInSight(after: step) {
-                if wasInSight { return true }
-                wasInSight = true
+                return true
             } else if isLaidOut {
                 return false
             }
