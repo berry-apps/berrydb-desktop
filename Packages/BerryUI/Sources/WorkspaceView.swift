@@ -320,10 +320,10 @@ public struct WorkspaceView: View {
                         Button {
                             connectionSheetTarget = .new
                         } label: {
-                            Image(systemName: "plus")
+                            // The overflow menu shows the title.
+                            Label(L("New Connection…"), systemImage: "plus").labelStyle(.iconOnly)
                         }
                         .help(L("New Connection…"))
-                        .accessibilityLabel(L("New Connection…"))
                     }
                 }
         } detail: {
@@ -645,9 +645,11 @@ public struct WorkspaceView: View {
         let buttons = ToolbarButtons(stored: toolbarButtons, menuActions)
         // Not of a person's choosing: they are warnings. First, since macOS
         // takes the last ones into the overflow menu.
-        ToolbarItemGroup(placement: .navigation) {
-            connectionMark
-            baselineBadge
+        if hasMarks {
+            ToolbarItemGroup(placement: .navigation) {
+                connectionMark
+                baselineBadge
+            }
         }
         ToolbarItemGroup(placement: .navigation) {
             ForEach(buttons.shown(in: .commands)) { toolbarButton($0, buttons) }
@@ -661,6 +663,12 @@ public struct WorkspaceView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             ForEach(buttons.shown(in: .trailing)) { toolbarButton($0, buttons) }
         }
+    }
+
+    /// Whether `connectionMark` or `baselineBadge` has something to show.
+    private var hasMarks: Bool {
+        viewModel.tunnelWatch != nil || viewModel.serverNotice != nil || viewModel.isBaselineUnreadable
+            || viewModel.pinnedSchema?.check.map(SchemaBaselineBadge.isShown) == true
     }
 
     @ViewBuilder
