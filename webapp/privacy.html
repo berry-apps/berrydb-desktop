@@ -195,17 +195,17 @@
   <main class="relative z-10 max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-8 text-[15px] leading-relaxed t-secondary">
     <div class="space-y-2">
       <h1 class="font-display text-3xl font-bold t-primary">Privacy Policy</h1>
-      <p class="t-muted">Last updated: December 28, 2026</p>
+      <p class="t-muted">Last updated: January 1, 2027</p>
       <p>BerryDB is a database client for macOS made by Berry Apps. This policy explains what the app and BerryDB&rsquo;s servers handle.</p>
     </div>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">On your Mac</h2>
-      <p>Connection settings, query history, saved queries and AI conversations are stored on your Mac. Passwords, API keys and SSH key passphrases are stored in the macOS Keychain.</p>
+      <p>Connection settings, query history, saved queries and AI conversations are stored on your Mac. So are the structure of your databases, the names, descriptions and answers you enter, the numbers BerryDB reads about your tables, and the texts of functions, procedures and triggers. You can turn off keeping those texts for each connection. Passwords, API keys and SSH key passphrases are stored in the macOS Keychain.</p>
       <p>BerryDB&rsquo;s servers never receive your passwords or the contents of your databases, except what the AI assistant sends when you use it, as described below.</p>
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">Account</h2>
-      <p>To sign in, you enter an email address and a one-time code sent to it. We store the email address, a hashed identifier of your Mac (used for the free trial and to link the Mac to your account) and your AI credit balance.</p>
+      <p>To sign in, you enter an email address and a one-time code sent to it. We store the email address, a hashed identifier of your Mac (used for the free trial and to link the Mac to your account) and your AI credit balance. When you open a screen that comes with AI credit, the app can ask our service whether your account has it. That request contains nothing from your databases.</p>
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">Purchases</h2>
@@ -214,7 +214,7 @@
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">AI assistant</h2>
       <p>When you use the AI assistant in cloud mode, the app sends your question, the conversation so far, the database type and version and what the assistant reads to BerryDB&rsquo;s AI service.</p>
-      <p>The assistant reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server&rsquo;s counts for tables and indexes, such as rows and scans.</p>
+      <p>The assistant reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and counts for tables and indexes, such as rows and scans, from the server or counted by BerryDB.</p>
       <p>It reads what your open tabs show: the SQL in your open editor tabs and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, the column names in those files and the table they go to, and database users and their rights. Of the server&rsquo;s activity it reads each session: its number, user, database, state and progress, how long it has run, what it waits for, which sessions block it, and its statement without the values.</p>
       <p>It also reads the titles of your tabs and what you recently did with tabs, sessions and CSV imports, with the file name, the table, the number of rows and how each ended, the SQL of recent queries on that connection with details such as their duration, row count or how often they ran, saved artifacts with their results, the skills you installed, and what the MCP servers you turned on answer.</p>
       <p>The results of queries the assistant runs are included, up to 100 rows each. Sample rows from your tables, and the rows that are open in a tab, are sent only if you turn that on.</p>

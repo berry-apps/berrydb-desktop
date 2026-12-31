@@ -1,0 +1,15 @@
+🍓 BerryDB 1.5.0 is out
+
+🔎 Findings about a database, each with its evidence
+🧩 Which functions, procedures, triggers and views use a table
+🔢 Row counts of large tables in parts, with a pause
+🏷 Clear names for tables and columns, and search by them
+👥 Account review, and a comparison of two servers
+🎛 A toolbar with the buttons you choose
+🤖 The assistant shows what it read for each answer
+📄 Database specification as an Excel file, comes with AI credit and does not spend it
+
+🛡 Includes security fixes. Updating is recommended.
+
+💻 macOS 15 or later. The core is free and open source.
+⬇️ https://db.berryhub.app

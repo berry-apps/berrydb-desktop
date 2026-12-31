@@ -1,0 +1,17 @@
+An old database, no documents, and nobody left who knows what the tables are for? BerryDB 1.5.0 helps you read it sooner. 🍓
+
+🔎 Points out what needs attention, with the evidence for each finding
+🧩 Shows which functions, procedures, triggers and views use a table
+🏷 Gives tables and columns clear names, shared through one file
+👥 Finds accounts that can do more than it seems
+📄 Exports a database specification as an Excel file, with a diagram and scripts
+
+The database specification and some other screens come with AI credit. Using them does not spend it.
+
+🛡 This version includes security fixes. Updating is recommended.
+
+BerryDB is a database app for the Mac: PostgreSQL, MySQL, SQL Server, MongoDB, Redis and more. The core is free and open source.
+
+👉 Download: https://db.berryhub.app
+
+#BerryDB #macOS #PostgreSQL #MySQL #SQLServer
