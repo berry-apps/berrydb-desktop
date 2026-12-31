@@ -2,4 +2,4 @@ FreeTDS is used unmodified.
 
 VERSION SHIPPED WITH THIS BUILD: FreeTDS 1.6.5
 Source: https://www.freetds.org/files/stable/freetds-1.6.5.tar.bz2
-A copy is published alongside each BerryDB release.
+BerryDB's copy: https://download.example.com/freetds-1.6.5.tar.bz2

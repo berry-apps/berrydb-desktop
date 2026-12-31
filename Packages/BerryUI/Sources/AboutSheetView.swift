@@ -192,9 +192,15 @@ public struct AboutSheetView: View {
             Divider()
 
             HStack {
-                Text(verbatim: "Copyright © 2026 BerryHub. All rights reserved.")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                // LGPL 2.1, section 6: where the app shows its copyright notice,
+                // that of the library stands beside it, with the way to the license.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "Copyright © 2026 BerryHub. All rights reserved.")
+                    Text(L("Includes FreeTDS, © 1998-2005 Brian Bruns, © 2006-2015 Frediano Ziglio and others, under LGPL 2.1. The license is in Acknowledgements."))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
                 Spacer()
                 Button(L("Close")) {
                     dismiss()
@@ -206,7 +212,7 @@ public struct AboutSheetView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 24)
-        .frame(width: 450, height: 492)
+        .frame(width: 450, height: 530)
         .focusable(false)
         .focusEffectDisabled()
     }

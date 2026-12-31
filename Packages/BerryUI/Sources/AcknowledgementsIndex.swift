@@ -25,6 +25,8 @@ struct AcknowledgementsIndex: Decodable, Equatable, Sendable {
         /// The `id` of the component that contains this one.
         let parent: String?
         let copyright: [String]?
+        /// The folder of the app with the source, in a variant that carries it.
+        let sourceInApp: String?
         /// Where the source of the shipped version is offered.
         let sourceOffer: String?
         let texts: [LicenseText]

@@ -6,7 +6,15 @@
 # BERRYDB_UPLOAD is 1. Produces dist/BerryDB-<version>.pkg, and beside it the
 # debug symbols of that build (deploy/symbols.sh).
 #
-# Usage: deploy/app-store.sh <version> <build>
+# Usage: deploy/app-store.sh [--root-package] <version> <build>
+#   --root-package   build the package that BERRYDB_PACKAGE_PATH names, with the
+#                    app product BERRYDB_APP_PRODUCT and the terms
+#                    BERRYDB_PACKAGE_TERMS (deploy/README.md, "Build variables").
+#                    BERRYDB_APP_CHECK may name a program that gets the path of
+#                    the signed app; when it fails, nothing is sent to Apple.
+#                    Without it the variables are ignored: one that is left
+#                    over in a shell must not decide what is uploaded, and an
+#                    argument cannot be left over.
 #
 # Required environment:
 #   BERRYDB_APPSTORE_PROFILE     path of the Mac App Store provisioning profile
@@ -43,7 +51,9 @@ fail() { echo "✗ $*" >&2; exit 1; }
 # is always `-c release`. A debug build compiles the app's MCP relay to admit
 # any local process as a peer, which must never reach the store
 # (App/Shell/MCPRelayLaunch.swift).
-[ "$#" -eq 2 ] || fail "usage: deploy/app-store.sh <version> <build> (the build is always the release configuration)"
+ROOT_PACKAGE=0
+[ "${1:-}" != --root-package ] || { ROOT_PACKAGE=1; shift; }
+[ "$#" -eq 2 ] || fail "usage: deploy/app-store.sh [--root-package] <version> <build> (the build is always the release configuration)"
 VERSION="$1"
 BUILD="$2"
 
@@ -61,12 +71,22 @@ case "$UPLOAD" in
 esac
 
 need() { [ -n "${!1:-}" ] || fail "missing required env: $1"; }
+if [ "$ROOT_PACKAGE" = 1 ]; then
+  need BERRYDB_PACKAGE_PATH
+  need BERRYDB_APP_PRODUCT
+  [ -f "$BERRYDB_PACKAGE_PATH/Package.swift" ] || fail "there is no package in $BERRYDB_PACKAGE_PATH"
+else
+  # The checks, the build and the packaging below read these.
+  unset BERRYDB_PACKAGE_PATH BERRYDB_APP_PRODUCT BERRYDB_PACKAGE_TERMS BERRYDB_APP_CHECK
+fi
 need BERRYDB_APPSTORE_PROFILE
 need APPSTORE_SIGNING_IDENTITY
 need APPSTORE_INSTALLER_IDENTITY
 need APPLE_TEAM_ID
 need APPLE_ID
 need APP_SPEC_PASSWORD
+# Manifests and plugins of packages run during the build. Only altool gets it.
+export -n APP_SPEC_PASSWORD
 [ -f "$BERRYDB_APPSTORE_PROFILE" ] || fail "the provisioning profile $BERRYDB_APPSTORE_PROFILE does not exist"
 # scripts/make_app.sh refuses it too, but only after a full build.
 [ -z "${SU_PUBLIC_ED_KEY:-}" ] || fail "SU_PUBLIC_ED_KEY is set, but the App Store build has no updater"
@@ -78,10 +98,12 @@ eval "$RELEASE_VALUES"
 export BERRYDB_APP_STORE=1
 # Its own scratch path: switching the variant inside an existing .build left
 # BerryApp linked against Sparkle.framework (scripts/make_app.sh).
-export BERRYDB_BUILD_DIR=.build-app-store
-# The build below is this repository's BerryApp. The pin and notice checks and
-# make_app.sh read these variables, so they would otherwise look elsewhere.
-unset BERRYDB_PACKAGE_PATH BERRYDB_APP_PRODUCT
+export BERRYDB_BUILD_DIR="${BERRYDB_PACKAGE_PATH:+$BERRYDB_PACKAGE_PATH/}.build-app-store"
+case "$BERRYDB_BUILD_DIR" in
+  /*) ABSOLUTE_BUILD_DIR="$BERRYDB_BUILD_DIR" ;;
+  *) ABSOLUTE_BUILD_DIR="$ROOT/$BERRYDB_BUILD_DIR" ;;
+esac
+APP_PRODUCT="${BERRYDB_APP_PRODUCT:-BerryApp}"
 APP="dist/BerryDB.app"
 PKG="dist/BerryDB-${VERSION}.pkg"
 SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-app-store.dSYM"
@@ -93,7 +115,7 @@ export BERRYDB_NATIVE_LIBS
 
 # berrydb-mcp reports the version embedded in its own Info.plist, so the
 # stamped copy must exist before the helper is linked (Package.swift).
-BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/$BERRYDB_BUILD_DIR/helper-info")"
+BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ABSOLUTE_BUILD_DIR/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
 echo "▸ Checking the third-party notices…"
@@ -104,13 +126,11 @@ python3 -I scripts/third-party/generate-notices.py --check --variant appstore
 echo "▸ Checking the package pins…"
 bash scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
 
-echo "▸ Building the App Store variant (release)…"
-# The compiler options are those of scripts/build-products.sh, which has the
-# reason.
-swift build -c release --scratch-path "$BERRYDB_BUILD_DIR" -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
+echo "▸ Building the App Store variant (release) of ${APP_PRODUCT} in ${BERRYDB_PACKAGE_PATH:-this repository}…"
+scripts/build-products.sh release
 
 echo "▸ Collecting the debug symbols…"
-make_symbols "$BERRYDB_BUILD_DIR/release/BerryApp" "$SYMBOLS"
+make_symbols "$BERRYDB_BUILD_DIR/release/$APP_PRODUCT" "$SYMBOLS"
 
 echo "▸ Packaging ${APP} (v${VERSION} build ${BUILD})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" sh scripts/make_app.sh release
@@ -181,6 +201,7 @@ keep_symbols "$SYMBOLS" "$APP/Contents/MacOS/BerryDB"
 
 # The bundle that is signed and packaged, not a rebuild of it.
 SKIP_BUILD=1 sh scripts/check-size.sh
+[ -z "${BERRYDB_APP_CHECK:-}" ] || "$BERRYDB_APP_CHECK" "$APP"
 
 echo "▸ Building the installer package…"
 rm -f "$PKG"
@@ -254,6 +275,7 @@ upload_hint() {
   echo "note: check App Store Connect for build ${BUILD} of v${VERSION} before re-running" >&2
 }
 
+export APP_SPEC_PASSWORD
 echo "▸ Validating ${PKG} with App Store Connect…"
 run_altool --validate-app -f "$PKG" -t macos -u "$APPLE_ID" -p @env:APP_SPEC_PASSWORD
 
@@ -269,6 +291,7 @@ else
   echo "✓ Validated ${PKG} (v${VERSION} build ${BUILD}); not uploaded (BERRYDB_UPLOAD is not 1)"
 fi
 
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git diff --quiet -- Package.resolved 2>/dev/null; then
-  echo "note: the App Store build rewrote Package.resolved; run 'git checkout Package.resolved' before committing" >&2
+PACKAGE="${BERRYDB_PACKAGE_PATH:-.}"
+if git -C "$PACKAGE" rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git -C "$PACKAGE" diff --quiet -- Package.resolved 2>/dev/null; then
+  echo "note: the App Store build rewrote ${PACKAGE}/Package.resolved; run 'git checkout Package.resolved' before committing" >&2
 fi

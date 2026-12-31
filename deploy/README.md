@@ -32,6 +32,7 @@ linked against Sparkle:
 
 ```sh
 export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
+export BERRYDB_NATIVE_LIBS="$(scripts/build-native-libs.sh --ensure)"
 scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
 swift build -c debug --scratch-path "$BERRYDB_BUILD_DIR"
 sh scripts/make_app.sh debug
@@ -43,7 +44,8 @@ pin stays as committed in `Package.resolved`; here it allows only the Sparkle
 pin to go. An App Store build rewrites `Package.resolved` without that pin; do
 not commit that change, run `git checkout Package.resolved` afterwards.
 
-`make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode and runs
+`make_app.sh` refuses a set `SU_PUBLIC_ED_KEY` in this mode, and FreeTDS from
+anywhere but `BERRYDB_NATIVE_LIBS`, whose source the bundle carries. It runs
 `check-app-store-bundle.sh` on the finished bundle. That check fails on an embedded `Sparkle.framework`, any `SU*`
 Info.plist key, a binary linking Sparkle, or a missing
 `LSApplicationCategoryType`.
@@ -133,7 +135,7 @@ A `v*` tag starts two workflows on the same commit:
 
 `app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
 
-1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `swift build -c release` into `.build-app-store`, after `scripts/check-resolved-pins.sh` confirms that resolving keeps every committed pin but Sparkle's and after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
+1. builds the App Store variant (`BERRYDB_APP_STORE=1`, no Sparkle) with `scripts/build-products.sh release` into `.build-app-store`, after `scripts/check-resolved-pins.sh` confirms that resolving keeps every committed pin but Sparkle's and after stamping the helper's version as `release.sh` does. The script takes no build configuration: a debug build lets the app's MCP relay admit any local process;
 2. packages it with `scripts/make_app.sh release`, checks that the helper embeds the version, writes the build toolchain keys Xcode puts in an app's Info.plist (`DTXcode`, `DTXcodeBuild`, `DTSDKName`, `DTSDKBuild`, `DTPlatformName`, `DTPlatformVersion`, `DTPlatformBuild`, `DTCompiler`, `BuildMachineOSBuild`) from `xcodebuild -version`, `xcrun --sdk macosx` and `sw_vers` of the build machine, which App Store Connect validation reads and `make_app.sh` does not write, and runs `scripts/check-app-store-bundle.sh`;
 3. embeds the Mac App Store profile (`BERRYDB_APPSTORE_PROFILE`), signs with the Apple Distribution identity (`sign_app`), and runs `verify_app` and `verify_profile`, which for this build requires a Mac App Store distribution profile;
 4. runs `scripts/check-size.sh` on the signed bundle;
@@ -172,7 +174,7 @@ make upload PYTHON=.venv-release/bin/python
 
 ### Debug symbols
 
-A crash report names a place in the app as an offset and the UUID of the build. The debug symbols (dSYM) turn that into a function, a file and a line. The shipped binary has no names of local symbols, and the dSYM can be made only while the object files of that build exist. `release.sh` and `app-store.sh` therefore collect them right after `swift build` with `deploy/symbols.sh`, compare their UUID with the signed app, and stop when there are none or they belong to another build. The zip lies beside the bundle, `dist/BerryDB-<version>-<build>-direct.dSYM.zip` or `…-app-store.dSYM.zip`, and is in neither the DMG nor the `.pkg`.
+A crash report names a place in the app as an offset and the UUID of the build. The debug symbols (dSYM) turn that into a function, a file and a line. The shipped binary has no names of local symbols, and the dSYM can be made only while the object files of that build exist. `release.sh` and `app-store.sh` therefore collect them right after the build with `deploy/symbols.sh`, compare their UUID with the signed app, and stop when there are none or they belong to another build. The zip lies beside the bundle, `dist/BerryDB-<version>-<build>-direct.dSYM.zip` or `…-app-store.dSYM.zip`, and is in neither the DMG nor the `.pkg`.
 
 Both workflows keep it as an artifact, `berrydb-symbols-direct-…` and `berrydb-symbols-app-store-…`: 90 days for a build that is published or uploaded, the longest GitHub allows for a public repository, and 3 days for a dry run. A build is in use for longer than that, so download the artifacts of each release and keep them (`gh run download <run id> --pattern 'berrydb-symbols-*'`).
 
@@ -244,13 +246,18 @@ repository.
 | `BERRYDB_PACKAGE_PATH` | `.` | Root package that is built and whose `Package.resolved` is checked |
 | `BERRYDB_BUILD_DIR` | `.build` in that package | SwiftPM scratch path |
 | `BERRYDB_APP_PRODUCT` | `BerryApp` | The app's executable product |
+| `BERRYDB_PACKAGE_TERMS` | unset | A text file with the terms of that package, which `scripts/make_app.sh` copies to `Contents/Resources` under its own name |
 | `BERRYDB_FORCE_RESOLVED` | unset | `1` resolves and builds with `--force-resolved-versions`, which needs Swift 6.2 or later |
 | `BERRYDB_BUILD_JOBS` | unset | How many jobs `scripts/build-products.sh` builds with at once; SwiftPM decides when unset |
 
 `scripts/build-products.sh <debug|release>` builds the app product and the two
-helpers, and `scripts/make_app.sh` packages them. `deploy/app-store.sh` ignores
-`BERRYDB_PACKAGE_PATH` and `BERRYDB_APP_PRODUCT` and sets its own build
-directory.
+helpers, and `scripts/make_app.sh` packages them. `deploy/release.sh` reads the
+variables as they are. `deploy/app-store.sh` ignores `BERRYDB_PACKAGE_PATH`,
+`BERRYDB_APP_PRODUCT` and `BERRYDB_PACKAGE_TERMS`, so that one left over in a
+shell does not change what is uploaded. With `--root-package` as its first
+argument it builds the package they name, and runs the program that
+`BERRYDB_APP_CHECK` names, if any, on the signed app before Apple gets it. Its
+build directory is always `.build-app-store` in the package it builds.
 
 ## 4. Pre-Release Security Checklist
 
@@ -382,11 +389,11 @@ Every third-party input comes from its official upstream. [`deploy/upstreams.jso
   - To update one, two files decide what is built: put the version into `deploy/<name>-version.txt`, and add a line with the new tarball's SHA-256 to `deploy/<name>-source.sha256`. Check that digest against the one published with the release and, where the project signs it, against the signature; the comments in the file name the download and how each digest was checked. Every other step follows from the version:
     1. Compare the licence files and headers of the two releases, set `reviewed` in `deploy/third-party/manifest.json`, and run `python3 -I scripts/third-party/generate-notices.py --write`. `--check` fails until both are done.
     2. Read the release's notes and advisories. In `deploy/upstream-watch-acknowledged.json`, remove the entries of the old version, or check their reason again and move them to the new one. An entry left behind has no effect, and the watch names it.
-    3. For FreeTDS, read the header of `deploy/freetds-routing.patch`: remove the patch if its condition is met, else bring it to the new source.
+    3. For FreeTDS, read the header of `deploy/freetds-routing.patch`: remove the patch if its condition is met, else bring it to the new source. Read `LEFT_OUT` in `scripts/fetch-freetds-source.sh` against the new release, run that script with `--library <folder>`, and add the SHA-256 it reports to `deploy/freetds-source.sha256`; it stops at a file that is gone and at a new file under the GPL. `deploy/third-party-notices/REPLACING-FREETDS.txt` repeats the configure options of `scripts/build-native-libs.sh`, the name of the patch and the entitlements that `deploy/BerryDB.entitlements` takes from the profile: change it with them.
     4. Build it once with `scripts/build-native-libs.sh <new folder>`. `.github/workflows/native-libs-pilot.yml` builds it on the pull request with three Xcode versions.
   - Without `BERRYDB_NATIVE_LIBS`, as in a plain `swift build` on a Mac, FreeTDS comes from Homebrew. To build with the released libraries: `export BERRYDB_NATIVE_LIBS="$(scripts/build-native-libs.sh --ensure)"`.
 - **Embedded libraries.** `scripts/check-bundle-linkage.sh`, which `scripts/check-size.sh` runs, fails the release and App Store builds when `Contents/Frameworks` holds anything but `libsybdb.5.dylib`, `libpq.5.dylib`, the `libssl` and `libcrypto` of the OpenSSL major release pinned in `deploy/openssl-version.txt`, the `liblz4` and `libzstd` of the pinned LZ4 and Zstd major releases and, only when the app links it, `Sparkle.framework`; when any Mach-O in `Contents/MacOS`, `Contents/Helpers` or `Contents/Frameworks` loads a library, or a dylib there carries an install name, outside `/usr/lib`, `/System/Library`, `@rpath` and `@loader_path`, or a path naming `/opt/homebrew` or holding `..`; when `Contents/Helpers` holds anything but `berrydb-mcp`, `berrydb-ssh-supervisor`, `pg_restore` and `psql`, or one of them is missing (`deploy/sign.sh` signs no other program there); when a dylib at the top of `Contents/Frameworks` is not named `@rpath/<its file name>`; when code built from C sources has an rpath other than `@loader_path` or `@executable_path`; and when a library or helper built from C sources has a weak import, which a newer SDK than the deployment target introduces and which can crash an older macOS unless the call is guarded. CI runs the same script on the App Store bundle it builds for each pull request. Adding, removing or renaming an embedded library updates that list in the same change; moving a pin to another major release updates the expected names by itself.
-- **FreeTDS source.** `scripts/fetch-freetds-source.sh` downloads the tarball every release publishes next to the app and refuses one whose SHA-256 is not the pinned digest, the same one `libsybdb` is built from. The library is that source with one change, [`deploy/freetds-routing.patch`](freetds-routing.patch), which every bundle carries among its notices, so the two are its complete source.
+- **FreeTDS source.** `scripts/fetch-freetds-source.sh` downloads the tarball every release publishes next to the app and refuses one whose SHA-256 is not the pinned digest, the same one `libsybdb` is built from. The library is that source with one change, [`deploy/freetds-routing.patch`](freetds-routing.patch), which every bundle carries among its notices, so the two are its complete source. The App Store has no place beside the app, so `scripts/make_app.sh` puts the source into that variant, in `Contents/Resources/FreeTDS-source`, with `scripts/build-native-libs.sh` and the files it reads. The archive there, `freetds-<version>-library.tar.bz2`, is made from the tarball by `scripts/fetch-freetds-source.sh --library`. It leaves out the files under the GPL, all of programs and tests that the library does not need, and the generated reference pages, which show such source. Its bytes depend on the tarball alone, so its SHA-256 is pinned too. The copied script builds from it. `scripts/build-native-libs.sh` keeps the tarball it built from in its folder, and packaging takes it from there. When the file there has another digest, packaging downloads it. It stops without the source, and `scripts/check-app-store-bundle.sh` refuses a bundle that embeds `libsybdb` without it, with the whole tarball, or in a build without the change. It adds about 1.6 MB.
 - **Python packages.** `deploy/requirements.in` names what the release upload needs (boto3); `deploy/requirements.txt` locks it and everything it pulls in to one version each, with the SHA-256 of every file PyPI publishes for that version. The release installs it with `pip install --require-hashes --only-binary=:all:`, so pip refuses any other package or file. Every locked package is listed in `deploy/upstreams.json`. Dependabot updates the lock weekly; to regenerate it by hand, install pip-tools in a virtual environment and run `pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --output-file=deploy/requirements.txt --strip-extras deploy/requirements.in` from the repository root, then list any new package in `deploy/upstreams.json`.
 - **PostgreSQL client tools.** Built from the source release and SHA-256 in `deploy/postgresql-version.txt` (`scripts/build-pg-tools.sh`).
 - **Website files.** The files in `webapp/` load nothing from another origin, so `deploy/upstreams.json` lists none of its files. [`webapp/deploy/third-party-assets.tsv`](../webapp/deploy/third-party-assets.tsv) records the source and SHA-256 of every third-party file it serves, `webapp/deploy/package-lock.json` pins its build tools with their sha512, and `webapp/deploy/requirements-fonts.txt` pins the font tools with the hashes PyPI publishes. `webapp/deploy/test-third-party-assets.sh` fails when a served file differs from its record, when a package in the npm lock resolves from anywhere but registry.npmjs.org, or when a page loads anything from another host. `.github/workflows/webapp-assets.yml` runs it on pull requests that change `webapp/` and before every website deploy, and installs the font tools with `pip install --require-hashes`. The actions in that workflow are pinned and checked like every other workflow's.

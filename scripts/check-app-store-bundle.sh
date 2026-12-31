@@ -1,9 +1,10 @@
 #!/bin/sh
 # Fails when an .app bundle meant for the Mac App Store carries anything of
-# the Sparkle updater, lacks the category the store requires, or nests a
-# bundle without a CFBundleIdentifier of its own. The store
-# build updates through the store only, and a bundle that embeds Sparkle (or
-# declares its feed keys) is rejected at review.
+# the Sparkle updater, lacks the category the store requires, nests a
+# bundle without a CFBundleIdentifier of its own, or embeds FreeTDS without
+# its source or without this project's change to it. The store build updates
+# through the store only, and a bundle that embeds Sparkle (or declares its
+# feed keys) is rejected at review.
 #
 # Usage: check-app-store-bundle.sh <path/to/App.app>
 set -eu
@@ -30,6 +31,27 @@ fi
 
 if ! plutil -extract LSApplicationCategoryType raw -o - "$PLIST" >/dev/null 2>&1; then
     problem "Info.plist has no LSApplicationCategoryType"
+fi
+
+# LGPL-2.1 section 6(a): scripts/make_app.sh puts the source of the embedded
+# libsybdb into the bundle, since the store has no place to offer it beside
+# the app. It is the source of that library only when it was built with the
+# change, which adds tds_refuses_routing. The copied script reads all of its
+# inputs with --check-pins.
+if ls "$APP"/Contents/Frameworks/libsybdb* >/dev/null 2>&1; then
+    HERE="$(cd "$(dirname "$0")" && pwd)"
+    SOURCE="$APP/Contents/Resources/FreeTDS-source"
+    sh "$HERE/fetch-freetds-source.sh" --check-library "$SOURCE" >/dev/null \
+        || problem "libsybdb is embedded without its source release in Contents/Resources/FreeTDS-source"
+    if ! cmp -s "$HERE/build-native-libs.sh" "$SOURCE/scripts/build-native-libs.sh"; then
+        problem "Contents/Resources/FreeTDS-source lacks scripts/build-native-libs.sh of this repository"
+    elif ! sh "$SOURCE/scripts/build-native-libs.sh" --check-pins >/dev/null; then
+        problem "Contents/Resources/FreeTDS-source lacks what scripts/build-native-libs.sh reads"
+    elif ! cmp -s "$HERE/../deploy/freetds-routing.patch" "$SOURCE/deploy/freetds-routing.patch"; then
+        problem "Contents/Resources/FreeTDS-source has another freetds-routing.patch than this repository"
+    fi
+    nm -gU "$APP/Contents/Frameworks/libsybdb.5.dylib" | awk '$NF == "_tds_refuses_routing" { found = 1 } END { exit !found }' \
+        || problem "Contents/Frameworks/libsybdb.5.dylib is not the one that scripts/build-native-libs.sh builds"
 fi
 
 LIST="$(mktemp)"
@@ -90,4 +112,4 @@ if [ "$PROBLEMS" -ne 0 ]; then
     echo "$PROBLEMS problem(s) found in $APP" >&2
     exit 1
 fi
-echo "ok: $APP has no Sparkle, declares its category, and every nested bundle has its own identifier"
+echo "ok: $APP has no Sparkle, declares its category, carries the source of FreeTDS if it embeds it, and every nested bundle has its own identifier"

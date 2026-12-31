@@ -1,0 +1,144 @@
+REPLACING FREETDS IN YOUR COPY OF BERRYDB
+
+BerryDB uses the FreeTDS library libsybdb under the GNU Lesser General Public
+License, version 2.1. You may modify the library and use your version in
+BerryDB. These steps do that in a copy of the app downloaded from the BerryDB
+website or from GitHub. They need no key or certificate from BerryDB.
+
+What to know first
+
+  - You need a Mac with Apple silicon and Xcode, which has the compiler. Open
+    Xcode once before you start, so that it can finish its installation.
+  - The steps change a copy in your home folder. The app in Applications
+    stays as it is. Quit it before you open the copy, because both use the
+    same data.
+  - The copy carries your signature, not BerryDB's. macOS therefore keeps the
+    passwords saved by the published app from it: enter them again, and sign
+    in again. macOS may ask whether the copy may use data of BerryDB. Without
+    that permission it cannot open your connections.
+  - Do not use "Check for Updates..." in the copy. The update may fail, or
+    replace your library with the published one. For a new version, download
+    it, delete the folder berrydb-freetds and repeat the steps.
+  - Your library has to offer the same functions as the one it replaces.
+  - BerryDB's change to FreeTDS stops a server from sending your sign-in to
+    another address. Without the change, that protection is gone.
+  - Type all commands into one Terminal window, because later steps use the
+    names set in earlier ones. The path of your home folder may hold only
+    letters, digits and the characters . _ + - /
+
+1. Copy the app
+
+     APP=/Applications/BerryDB.app
+     WORK="$HOME/berrydb-freetds"
+     COPY="$WORK/BerryDB.app"
+     mkdir "$WORK"
+     cd "$WORK"
+     ditto "$APP" "$COPY"
+     VERSION="$(plutil -extract CFBundleShortVersionString raw -o - \
+         "$APP/Contents/Info.plist")"
+
+2. Get the sources
+
+     git clone --depth 1 --branch "v$VERSION" \
+         https://github.com/berry-apps/berrydb-desktop.git
+     FREETDS="$(cat berrydb-desktop/deploy/freetds-version.txt)"
+     curl -fO "https://download-db.berryhub.app/freetds-$FREETDS.tar.bz2"
+     grep -E '^[0-9a-f]{64} ' berrydb-desktop/deploy/freetds-source.sha256 \
+         | grep -F "freetds-$FREETDS.tar.bz2" | shasum -a 256 -c -
+     tar -xjf "freetds-$FREETDS.tar.bz2"
+
+   The check has to print the name of the file and OK.
+
+3. Build OpenSSL as BerryDB does
+
+   FreeTDS is built against it. The script downloads and builds it, together
+   with BerryDB's own FreeTDS and two libraries that these steps do not use.
+   That takes some minutes.
+
+     LIBS="$(berrydb-desktop/scripts/build-native-libs.sh --ensure)"
+     echo "$LIBS"
+
+   The last line has to be a folder in berrydb-desktop/.build-native-libs.
+
+4. Modify and build FreeTDS
+
+     cd "$WORK/freetds-$FREETDS"
+     /usr/bin/patch -p1 -F 0 -N \
+         -i "$WORK/berrydb-desktop/deploy/freetds-routing.patch"
+
+   Make your changes now. Then build with the settings of BerryDB's script.
+   env -i keeps the settings and tools of your shell out of the build.
+
+     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
+         MACOSX_DEPLOYMENT_TARGET=15.0 \
+         ./configure --prefix="$WORK/out" \
+         --sysconfdir=/var/empty/berrydb-freetds \
+         --with-tdsver=7.3 --enable-krb5 --enable-sybase-compat \
+         --disable-odbc --disable-apps --disable-server --disable-pool \
+         --with-openssl="$LIBS" \
+         CFLAGS="-O2 -Werror=unguarded-availability-new" \
+         OPENSSL_CFLAGS="-I$LIBS/include" \
+         OPENSSL_LIBS="-L$LIBS/lib -lssl -lcrypto" \
+         PKG_CONFIG_LIBDIR="$LIBS/lib/pkgconfig" \
+         am_cv_func_iconv_works=yes
+     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
+         MACOSX_DEPLOYMENT_TARGET=15.0 make
+     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
+         MACOSX_DEPLOYMENT_TARGET=15.0 make install DESTDIR="$WORK/stage"
+
+5. Put the library into the copy
+
+     cd "$WORK"
+     NEW="$COPY/Contents/Frameworks/libsybdb.5.dylib"
+     cp "$WORK/stage$WORK/out/lib/libsybdb.5.dylib" "$NEW"
+     install_name_tool -id @rpath/libsybdb.5.dylib "$NEW"
+     for lib in $(otool -L "$NEW" | awk '{print $1}' | grep -F "$LIBS/"); do
+         install_name_tool -change "$lib" "@rpath/$(basename "$lib")" "$NEW"
+     done
+     otool -L "$NEW"
+
+   install_name_tool warns that it invalidates the signature. Step 6 makes a
+   new one. Below its first line, which is the file itself, the list may show
+   only @rpath, /usr/lib and /System/Library.
+
+6. Sign the copy
+
+   Three entitlements belong to BerryDB's own signature and are taken out,
+   with the provisioning profile that allows them. Only the library and the
+   app are signed again. Do not use --deep to sign: the helpers inside the
+   app have to keep their signatures.
+
+     codesign -d --entitlements - --xml "$APP" > app.entitlements
+     for key in com.apple.application-identifier \
+         com.apple.developer.team-identifier keychain-access-groups; do
+         /usr/libexec/PlistBuddy -c "Delete :$key" app.entitlements
+     done
+     rm "$COPY/Contents/embedded.provisionprofile"
+     codesign --force --sign - "$NEW"
+     codesign --force --sign - --entitlements app.entitlements "$COPY"
+     codesign --verify --strict --deep --verbose=2 "$COPY"
+
+   The dash signs without a certificate. With a code signing certificate of
+   your own, write its name instead of the dash. macOS then recognizes the
+   copy again after you sign it another time.
+
+7. Open the copy
+
+     xattr -dr com.apple.quarantine "$COPY"
+     open "$COPY"
+
+   Connect to a SQL Server. To go back, quit the copy, delete the folder
+   berrydb-freetds and open the app in Applications.
+
+The app from the Mac App Store: download the same version of BerryDB from
+https://github.com/berry-apps/berrydb-desktop/releases and use that copy for
+the steps. It uses the same version of FreeTDS with the same change.
+
+You may also change a copy of the App Store version. These steps were not
+written for it and may need changes, for example in step 6. It carries the
+source of FreeTDS in Contents/Resources/FreeTDS-source: an archive that serves
+for the one of step 2 and leaves out files that the library does not use, and
+the files of the repository that steps 3 and 4 use, in its folders scripts and
+deploy. Copy that folder out of the app before you use it, and start the
+script with sh. It takes FreeTDS from that archive. It downloads OpenSSL, LZ4
+and Zstd, unless their archives lie beside that one.

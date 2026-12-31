@@ -43,7 +43,7 @@ trap cleanup EXIT
 mkdir -p "$SANDBOX/root/deploy" "$SANDBOX/live" "$SANDBOX/ssl"
 rsync -a --exclude node_modules "$WEBAPP/" "$SANDBOX/root/webapp/"
 if ! OUT="$(cd "$SANDBOX/root/webapp/deploy" && BERRYDB_VERSION=9.9.9 \
-    BERRYDB_DMG_SHA256="$(printf '0%.0s' {1..64})" DEPLOY_PATH="$SANDBOX/live" \
+    BERRYDB_DMG_SHA256="$(printf '0%.0s' {1..64})" BERRYDB_FREETDS_VERSION=9.9 DEPLOY_PATH="$SANDBOX/live" \
     SUDO_CMD=true NGINX_CONF_DST="$SANDBOX/unused.conf" NGINX_CONF_LINK="$SANDBOX/unused-link.conf" \
     bash ./deploy.sh 2>&1)"; then
     printf 'deploy.sh failed:\n%s\n' "$OUT" >&2; exit 1

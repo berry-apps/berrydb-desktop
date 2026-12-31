@@ -15,7 +15,7 @@
 [![Donate via Ko-fi](https://img.shields.io/badge/Donate-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/dautay)
 
 <p align="center">
-  <b>Swift 6 + AppKit</b> • <b>10 database engines</b> • <b>AI SQL assistant</b> • <b>Apache 2.0</b>
+  <b>Swift 6 + AppKit</b> • <b>10 database engines</b> • <b>AI SQL assistant</b> • <b>Open-source core (Apache 2.0)</b>
 </p>
 
 <p align="center">
@@ -154,11 +154,13 @@ brew install --cask berrydb
 2. Open the `.dmg` file and drag **BerryDB.app** into your **Applications** folder.
 3. Launch BerryDB from Spotlight (⌘Space) or Launchpad.
 
+From version 1.5.0, the download is this source plus screens that are not open source. See [License](#-license--third-party-notices).
+
 > **System Requirements**: macOS 15.0 (Sequoia) or later. Apple Silicon only (M1/M2/M3/M4).
 
 ### Option 3: Build from Source
 
-BerryDB uses the standard Swift Package Manager (SPM) and `make`.
+BerryDB uses the standard Swift Package Manager (SPM) and `make`. A build from this source is the open-source core, without the additional screens that the download has from version 1.5.0.
 
 #### Prerequisites
 - macOS 15.0 or higher
@@ -232,7 +234,7 @@ Only add connections whose schema and data you are willing to share: what the to
 
 ## ☕ Support the Project (Donate)
 
-BerryDB is free and open source for everyday database work: connecting, browsing, editing, querying, diagrams, schema comparison, query plans and server activity. The cloud AI assistant uses paid credit. If BerryDB saves you time, enhances your workflow, or replaces expensive subscription tools, consider buying the creators a coffee:
+BerryDB is free and open source for everyday database work: connecting, browsing, editing, querying, diagrams, schema comparison, query plans and server activity. The cloud AI assistant uses paid credit. From version 1.5.0, some screens of the download, such as the export of a database specification, come with AI credit and do not spend it. If BerryDB saves you time, enhances your workflow, or replaces expensive subscription tools, consider buying the creators a coffee:
 
 <div align="center">
 
@@ -259,7 +261,9 @@ Contributions, issues, and feature requests are welcome!
 
 ## 📄 License & Third-Party Notices
 
-BerryDB is open-source software licensed under the **[Apache License 2.0](LICENSE)** — free for personal and commercial use.
+The source in this repository is licensed under the **[Apache License 2.0](LICENSE)**, free for personal and commercial use.
+
+From version 1.5.0, the app you download also has screens whose source is not published. They come with AI credit, and using them does not spend it. Everything in this repository stays open source under the Apache License 2.0. A build from this source does not have those screens.
 
 For detailed third-party attributions and compliance (including LGPL-2.1 dynamic linking compliance for FreeTDS), please refer to **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
 

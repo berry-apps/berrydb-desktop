@@ -13,7 +13,7 @@
       "copyright": [
         "Copyright (C) 1998 Brian Bruns"
       ],
-      "sourceOffer": "https://www.freetds.org/files/stable/freetds-1.6.5.tar.bz2",
+      "sourceOffer": "https://download.example.com/freetds-1.6.5.tar.bz2",
       "texts": [
         {
           "role": "license",
@@ -23,7 +23,7 @@
         {
           "role": "notice",
           "path": "licenses/NOTICE-FreeTDS.txt",
-          "sha256": "12f8ae5be5e7b6697b741c6546e7d8f93deb6519205216dfbe49518e4e9303ff"
+          "sha256": "171362f8d2fc853aac2636e45a6013540aca590d3f9d171030f12fb969c4e1e8"
         }
       ]
     },

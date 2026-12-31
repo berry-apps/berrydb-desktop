@@ -241,6 +241,27 @@ struct EmailSignInTests {
         }
     }
 
+    /// A server that sends no terms leaves nothing of an earlier answer.
+    @Test func theCodeStepKnowsTheTermsOfATrialWhenTheServerSendsThem() async {
+        let log = RequestLog()
+        let client = stubbedClient(log) { path in
+            log.count(path) == 1
+                ? (200, #"{"status":"code_sent","expires_in_seconds":900,"trial_days":21,"trial_unlocks":false}"#)
+                : (200, codeSent)
+        }
+        let (manager, _) = manager(client, key: Curve25519.Signing.PrivateKey())
+        #expect(manager.signInCodeResponse == nil)
+
+        await manager.sendSignInCode(email: "new@example.com")
+        #expect(manager.signInCodeResponse?.trialDays == 21)
+        #expect(manager.signInCodeResponse?.trialUnlocks == false)
+
+        await manager.sendSignInCode(email: "new@example.com")
+        #expect(manager.signInStep == .code(email: "new@example.com"))
+        #expect(manager.signInCodeResponse?.trialDays == nil)
+        #expect(manager.signInCodeResponse?.trialUnlocks == nil)
+    }
+
     /// The sign-in routes send the stable code as `error` only. Each one
     /// must reach `lastError` as itself, which the sheet maps to its text,
     /// not collapse into "could not reach the license server".

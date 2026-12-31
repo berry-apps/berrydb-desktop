@@ -889,11 +889,17 @@
         },
         {
           "role": "notice",
+          "file": "deploy/third-party-notices/REPLACING-FREETDS.txt",
+          "resourceName": "REPLACING-FREETDS.txt"
+        },
+        {
+          "role": "notice",
           "file": "deploy/freetds-routing.patch",
           "bundleName": "NOTICE-FreeTDS-changes.txt"
         }
       ],
-      "sourceOffer": "https://www.freetds.org/files/stable/freetds-{version}.tar.bz2"
+      "sourceOffer": "https://download-db.berryhub.app/freetds-{version}.tar.bz2",
+      "appStoreSource": "Contents/Resources/FreeTDS-source"
     },
     "openssl": {
       "name": "OpenSSL (libssl, libcrypto)",

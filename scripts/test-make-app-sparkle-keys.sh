@@ -1,5 +1,7 @@
 #!/bin/sh
-# Tests the Sparkle keys scripts/make_app.sh writes into Info.plist.
+# Tests the Sparkle keys scripts/make_app.sh writes into Info.plist, the
+# terms of a root package that it copies into the bundle, and the source of
+# FreeTDS that it puts into the App Store variant.
 #
 # make_app.sh itself is not run: it needs built binaries and the PostgreSQL
 # tools, and it registers the bundle with LaunchServices, which a test must not
@@ -7,7 +9,8 @@
 # cut out of the real script, from `SPARKLE_KEYS=""` to the `fi` that closes
 # it, run with a test key, and the result parsed as a property list with
 # plutil. A refactor that moves the keys elsewhere fails here, loudly, rather
-# than letting the check pass on nothing.
+# than letting the check pass on nothing. The blocks of the terms and of the
+# source are cut out in the same way.
 set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/make_app.sh"
@@ -105,9 +108,74 @@ out="$(cd "$TMP/empty" && BERRYDB_VERSION='1.4</string>' sh "$SCRIPT" 2>&1)" \
         *) fail "a version that is no number is refused" "got: $out" ;;
     esac
 
+awk '
+    /^if \[ -n "\$\{BERRYDB_PACKAGE_TERMS:-\}" \]; then$/ { inside = 1 }
+    inside { print }
+    inside && /^fi$/ { exit }
+' "$SCRIPT" > "$TMP/terms.sh"
+RESOURCES="$TMP/BerryDB.app/Contents/Resources"
+mkdir -p "$RESOURCES" "$TMP/a package"
+echo "Terms of a package." > "$TMP/a package/TERMS.txt"
+# package_terms <BERRYDB_PACKAGE_TERMS>: runs the block as make_app.sh does.
+package_terms() { BERRYDB_PACKAGE_TERMS="$1" APP="$TMP/BerryDB.app" sh -euc '. "$1"' sh "$TMP/terms.sh" 2>/dev/null; }
+
+package_terms "" && [ -s "$TMP/terms.sh" ] && [ -z "$(ls "$RESOURCES")" ] \
+    && pass "a bundle has no terms of a package unless they are named" \
+    || fail "a bundle has no terms of a package unless they are named" "$(cat "$TMP/terms.sh"; ls "$RESOURCES")"
+package_terms "$TMP/a package/TERMS.txt" && cmp -s "$TMP/a package/TERMS.txt" "$RESOURCES/TERMS.txt" \
+    && pass "the terms that are named are in Contents/Resources" \
+    || fail "the terms that are named are in Contents/Resources" "$(ls "$RESOURCES")"
+package_terms "$TMP/a package/none.txt" \
+    && fail "terms that are named but missing stop the packaging" "exit=0" \
+    || pass "terms that are named but missing stop the packaging"
+awk '
+    /^if \[ "\$\{BERRYDB_APP_STORE:-\}" = 1 \] && \[ "\$EMBEDDED_FREETDS" = 1 \]; then$/ { inside = 1 }
+    inside { print }
+    inside && /^fi$/ { exit }
+' "$SCRIPT" > "$TMP/source.sh"
+# The block runs from the repository, with a stub in place of the download.
+mkdir "$TMP/stubs"
+printf '[ -z "${NO_SOURCE:-}" ] || exit 1\n[ "$1" = --library ] && echo archive > "$2/freetds.tar.bz2"\n' > "$TMP/stubs/fetch-freetds-source.sh"
+# freetds_source <BERRYDB_APP_STORE> <EMBEDDED_FREETDS>: runs the block, with
+# BERRYDB_NATIVE_LIBS unless NO_LIBS is set.
+freetds_source() {
+    rm -rf "$RESOURCES/FreeTDS-source"
+    (cd "$(dirname "$SCRIPT")/.." && BERRYDB_APP_STORE="$1" EMBEDDED_FREETDS="$2" \
+        BERRYDB_NATIVE_LIBS="${NO_LIBS-/libraries}" APP="$TMP/BerryDB.app" \
+        sh -euc '. "$1"' "$TMP/stubs/make_app.sh" "$TMP/source.sh")
+}
+freetds_source 1 1 && [ -s "$RESOURCES/FreeTDS-source/freetds.tar.bz2" ] \
+    && sh "$RESOURCES/FreeTDS-source/scripts/build-native-libs.sh" --check-pins >/dev/null \
+    && pass "the App Store variant carries the source of FreeTDS, with all that its build script reads" \
+    || fail "the App Store variant carries the source of FreeTDS, with all that its build script reads" "$(cat "$TMP/source.sh"; ls -R "$RESOURCES")"
+freetds_source "" 1 && [ ! -e "$RESOURCES/FreeTDS-source" ] \
+    && pass "the download does not carry the source" || fail "the download does not carry the source" "$(ls "$RESOURCES")"
+freetds_source 1 0 && [ ! -e "$RESOURCES/FreeTDS-source" ] \
+    && pass "a bundle without FreeTDS carries no source" || fail "a bundle without FreeTDS carries no source" "$(ls "$RESOURCES")"
+OUT="$( (NO_LIBS=""; freetds_source 1 1) 2>&1)" && CODE=0 || CODE=$?
+case "$CODE $OUT" in
+    0*) fail "the App Store variant is not packaged with another FreeTDS than the built one" "exit=0" ;;
+    *BERRYDB_NATIVE_LIBS*) pass "the App Store variant is not packaged with another FreeTDS than the built one" ;;
+    *) fail "the App Store variant is not packaged with another FreeTDS than the built one" "$OUT" ;;
+esac
+NO_SOURCE=1 freetds_source 1 1 \
+    && fail "a source that cannot be fetched stops the packaging" "exit=0" \
+    || pass "a source that cannot be fetched stops the packaging"
+
+# What is added after the signature breaks it.
+terms_line="$(grep -n 'cp "\$BERRYDB_PACKAGE_TERMS"' "$SCRIPT" | cut -d: -f1)"
+sign_line="$(grep -n '^codesign ' "$SCRIPT" | head -1 | cut -d: -f1)"
+[ "${terms_line:-0}" -gt 0 ] && [ "$terms_line" -lt "${sign_line:-0}" ] \
+    && pass "the terms are in the bundle before it is signed" \
+    || fail "the terms are in the bundle before it is signed" "terms: line $terms_line, codesign: line $sign_line"
+source_line="$(grep -n 'FreeTDS-source"$' "$SCRIPT" | head -1 | cut -d: -f1)"
+[ "${source_line:-0}" -gt 0 ] && [ "$source_line" -lt "${sign_line:-0}" ] \
+    && pass "the source is in the bundle before it is signed" \
+    || fail "the source is in the bundle before it is signed" "source: line $source_line, codesign: line $sign_line"
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
-    echo "All make_app.sh Sparkle key tests passed."
+    echo "All make_app.sh tests passed."
 else
     echo "$FAILURES test(s) failed."
     exit 1

@@ -160,6 +160,9 @@ private struct AcknowledgementDetail: View {
             if let upstream = component.upstream {
                 fact(L("Forked from"), upstream)
             }
+            if let sourceInApp = component.sourceInApp {
+                fact(L("Source code"), sourceInApp)
+            }
             if let sourceOffer = component.sourceOffer {
                 fact(L("Source code"), sourceOffer)
             }

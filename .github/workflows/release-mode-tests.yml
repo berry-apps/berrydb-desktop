@@ -192,7 +192,7 @@ jobs:
         run: |
           export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
           scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
-          swift build -c release --scratch-path "$BERRYDB_BUILD_DIR" -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
+          scripts/build-products.sh release
           sh scripts/make_app.sh release
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 

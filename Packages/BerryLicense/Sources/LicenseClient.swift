@@ -77,10 +77,17 @@ public struct EmailCodeResponse: Decodable, Sendable, Equatable {
 public struct SignInCodeResponse: Decodable, Sendable, Equatable {
     public let status: String
     public let expiresInSeconds: Int?
+    /// How long a new trial lasts. Not whether this address gets one.
+    public let trialDays: Int?
+    /// Handed on to `LicenseWording.trialNote`. BerryDB's own text does not
+    /// depend on it.
+    public let trialUnlocks: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status
         case expiresInSeconds = "expires_in_seconds"
+        case trialDays = "trial_days"
+        case trialUnlocks = "trial_unlocks"
     }
 }
 

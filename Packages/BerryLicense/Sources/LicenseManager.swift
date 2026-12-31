@@ -253,6 +253,10 @@ public final class LicenseManager {
 
     public private(set) var signInStep: SignInStep = .email
 
+    /// The answer to the last request for a code. The code step reads the
+    /// length of a trial from it, because confirming the code starts one.
+    public private(set) var signInCodeResponse: SignInCodeResponse?
+
     /// Set once a server answered `signin_required`: this device has not
     /// confirmed the account's email, so the License sheet offers sign-in
     /// even for a status that otherwise hides it.
@@ -274,6 +278,7 @@ public final class LicenseManager {
         do {
             let response = try await client.requestSignInCode(email: email, deviceHash: DeviceID.deviceHash())
             signInStep = .code(email: email)
+            signInCodeResponse = response
             // Without a lifetime the code counts as expired at once, so a
             // later request for the same address is never held back.
             signInCodeExpiry = now.addingTimeInterval(TimeInterval(response.expiresInSeconds ?? 0))

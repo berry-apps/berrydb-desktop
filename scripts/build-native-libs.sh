@@ -18,7 +18,12 @@
 #                          the verified source. Its header says why it is
 #                          there and when it goes. The script fails where it
 #                          does not apply exactly.
-# Every pin is validated before anything is downloaded.
+# Every pin is validated before anything is downloaded. A tarball that lies in
+# the folder above scripts/ is taken instead of a download, under the same
+# digest check. The App Store variant carries this script with such a tarball of
+# FreeTDS, named freetds-<version>-library.tar.bz2: the release without its
+# files under the GPL (scripts/fetch-freetds-source.sh), none of which this
+# build compiles.
 #
 # The build:
 #   - arm64 only, MACOSX_DEPLOYMENT_TARGET=15.0 (the app's minimum, Package.swift
@@ -72,7 +77,9 @@
 # so another pin is another prefix. After its checks a build writes the SHA-256 of each
 # library to <prefix>/libraries.sha256. A prefix is used again only while the
 # libraries match that list, and scripts/check-embed-source.sh compares each
-# one with it again when it is copied into the app. The key leaves out the
+# one with it again when it is copied into the app. The verified FreeTDS
+# tarball stays beside the list, so that scripts/fetch-freetds-source.sh need
+# not download it again. The key leaves out the
 # compiler; delete the folder to build with another one.
 # .build-native-libs/current points to the prefix used last (shim.h of
 # CFreeTDS reads it).
@@ -112,7 +119,8 @@ resolve() {
             R_URL="https://github.com/openssl/openssl/releases/download/openssl-$R_VERSION/$R_TARBALL" ;;
         freetds)
             R_TARBALL="freetds-$R_VERSION.tar.bz2"
-            R_URL="https://www.freetds.org/files/stable/$R_TARBALL" ;;
+            R_URL="https://www.freetds.org/files/stable/$R_TARBALL"
+            [ ! -f "$ROOT/freetds-$R_VERSION-library.tar.bz2" ] || R_TARBALL="freetds-$R_VERSION-library.tar.bz2" ;;
         lz4)
             R_TARBALL="lz4-$R_VERSION.tar.gz"
             R_URL="https://github.com/lz4/lz4/releases/download/v$R_VERSION/$R_TARBALL" ;;
@@ -154,20 +162,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Downloads each pinned tarball into $1 and keeps it only when its digest is
-# the pinned one and every entry lies under the directory the release is named
+# Puts each pinned tarball into $1, from $ROOT or else from its project, and
+# keeps it only when its digest is the pinned one and every entry lies under the directory the release is named
 # after. All pins are validated first, so a bad pin downloads nothing.
 fetch_all() {
     check_pins
     for lib in $LIBS; do
         resolve "$lib"
         PARTIAL="$1/$R_TARBALL.partial"
-        curl -fsSL --proto '=https' --proto-redir '=https' -o "$PARTIAL" "$R_URL" \
-            || fail "downloading $R_URL failed"
+        from="$ROOT/$R_TARBALL"
+        if [ -f "$from" ]; then
+            cp "$from" "$PARTIAL"
+        else
+            from="$R_URL"
+            curl -fsSL --proto '=https' --proto-redir '=https' -o "$PARTIAL" "$R_URL" \
+                || fail "downloading $R_URL failed"
+        fi
         actual="$(shasum -a 256 "$PARTIAL" | awk '{print $1}')"
         [ "$actual" = "$R_DIGEST" ] \
-            || fail "$R_TARBALL from $R_URL has SHA-256 $actual, not the $R_DIGEST pinned in deploy/$lib-source.sha256"
-        top="${R_TARBALL%.tar.*}"
+            || fail "$R_TARBALL from $from has SHA-256 $actual, not the $R_DIGEST pinned in deploy/$lib-source.sha256"
+        top="$lib-$R_VERSION"
         entries="$(tar -tf "$PARTIAL" 2>/dev/null)" || fail "$R_TARBALL is not a tar archive"
         [ -n "$entries" ] || fail "$R_TARBALL is an empty archive"
         outside="$(printf '%s\n' "$entries" | grep -v -e "^$top/" -e "^$top\$" || true)"
@@ -175,7 +189,7 @@ fetch_all() {
         ! printf '%s\n' "$entries" | grep -Eq '(^|/)\.\.(/|$)' || fail "$R_TARBALL has an entry with a .. component"
         mv "$PARTIAL" "$1/$R_TARBALL"
         PARTIAL=""
-        echo "fetched $R_TARBALL from $R_URL, SHA-256 $actual (pinned)"
+        echo "fetched $R_TARBALL from $from, SHA-256 $actual (pinned)"
     done
 }
 
@@ -334,7 +348,7 @@ compile_flags() { # compile_flags <library> <log name>
     echo "$1 compile: $(printf '%s' "$line" | cut -c1-400)"
 }
 
-source_dir() { resolve "$1"; echo "$WORK/src/${R_TARBALL%.tar.*}"; }
+source_dir() { resolve "$1"; echo "$WORK/src/$1-$R_VERSION"; }
 
 no_homebrew() { # no_homebrew <library> <file>
     ! grep -q /opt/homebrew "$2" || fail "$1: $(basename "$2") mentions /opt/homebrew: $(grep -m3 /opt/homebrew "$2" | tr '\n' ' ')"
@@ -453,6 +467,8 @@ build() {
 
     cd "$ROOT"
     mkdir -p "$(dirname "$PREFIX")"
+    resolve freetds
+    cp "$WORK/tarballs/$R_TARBALL" "$S/"
     mv "$S" "$PREFIX"
     echo "built OpenSSL, FreeTDS, LZ4 and Zstd into $PREFIX"
 }

@@ -191,7 +191,8 @@ class Tree:
                     "name": "FreeTDS", "kind": "c-library", "linkage": "dynamic", "embeddedAs": "freetds", "reviewed": "1.6.5",
                     "version": {"file": "deploy/freetds-version.txt", "pattern": r"^(\S+)"}, "spdx": "LGPL-2.0-or-later",
                     "url": "https://www.freetds.org/", "copyright": ["Copyright (C) 1998 Brian Bruns"],
-                    "sourceOffer": "https://www.freetds.org/files/stable/freetds-{version}.tar.bz2",
+                    "sourceOffer": "https://download.example.com/freetds-{version}.tar.bz2",
+                    "appStoreSource": "Contents/Resources/FreeTDS-source",
                     "texts": [
                         {"role": "license", "file": "deploy/third-party-notices/LGPL-2.1.txt", "resourceName": "LGPL-2.1.txt"},
                         {"role": "notice", "file": "deploy/third-party-notices/NOTICE-FreeTDS.txt", "resourceName": "NOTICE-FreeTDS.txt"},
@@ -672,10 +673,22 @@ class NoticesTest(unittest.TestCase):
 
     def test_freetds_notice_carries_embedded_version(self):
         folder, listed = self.bundle("developer-id", "freetds", "1.6.7")
+        # The license asks for the source at the place of the download, so the
+        # notice names that copy as well as the project's own.
+        offer = "https://download.example.com/freetds-1.6.7.tar.bz2"
         for path in (folder.parent / "NOTICE-FreeTDS.txt", folder / "licenses/NOTICE-FreeTDS.txt"):
-            self.assertIn("\nVERSION SHIPPED WITH THIS BUILD: FreeTDS 1.6.7\n", path.read_text(encoding="utf-8"))
+            self.assertTrue(path.read_text(encoding="utf-8").endswith(
+                "\nVERSION SHIPPED WITH THIS BUILD: FreeTDS 1.6.7\n"
+                "Source: https://www.freetds.org/files/stable/freetds-1.6.7.tar.bz2\n"
+                f"BerryDB's copy: {offer}\n"
+            ), path)
         self.assertEqual(listed["freetds"]["version"], "1.6.7")
-        self.assertEqual(listed["freetds"]["sourceOffer"], "https://www.freetds.org/files/stable/freetds-1.6.7.tar.bz2")
+        self.assertEqual(listed["freetds"]["sourceOffer"], offer)
+        self.assertNotIn("sourceInApp", listed["freetds"])
+        folder, listed = self.bundle("appstore", "freetds", "1.6.7", app="Store.app")
+        self.assertEqual(listed["freetds"]["sourceOffer"], offer)
+        self.assertEqual(listed["freetds"]["sourceInApp"], "Contents/Resources/FreeTDS-source")
+        self.assertIn(f"BerryDB's copy: Contents/Resources/FreeTDS-source in this app, and the complete release at {offer}\n", (folder / "licenses/NOTICE-FreeTDS.txt").read_text(encoding="utf-8"))
         code, output = self.tree.run("--bundle", str(folder), "--variant", "appstore", "--embedded", "freetds")
         self.assertEqual(code, 1)
         self.assertIn("--freetds-version", output)
