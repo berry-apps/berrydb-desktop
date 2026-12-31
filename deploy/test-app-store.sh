@@ -306,7 +306,7 @@ run_store "$V" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.2.0 4201 \
   && pass "the checks and the packaging ignore a package path and an app product" \
   || fail "the checks and the packaging ignore a package path and an app product" "$(cat "$V/calls.log" "$V/out")"
 SWIFT="$(calls "$D" swift)"
-grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
+grep -q -- "build -c release --scratch-path .build-app-store -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
   && ! grep -q -- "-c debug" <<<"$SWIFT" \
   && pass "builds the release configuration of the App Store variant in its own scratch path" \
   || fail "builds the release configuration of the App Store variant in its own scratch path" "swift calls: $SWIFT"

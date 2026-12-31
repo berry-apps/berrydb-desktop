@@ -274,6 +274,31 @@ struct SchemaCheckNoteTests {
         vm.disconnect()
     }
 
+    /// The rules are read after a pass has said what it found, and its changes
+    /// are counted again then. The next pass can fail meanwhile.
+    @Test func countingAgainDoesNotHideAPassThatFailed() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = makeProfile()
+        try await visit(vm, profile, running: "CREATE TABLE customers (id INTEGER PRIMARY KEY)")
+        let session = try #require(vm.session)
+        #expect(vm.schemaCheck == .recorded)
+        let dead = try await vm.metadataConnections.connection(for: session)
+        await dead.close()
+
+        let counting = Task {
+            while !Task.isCancelled { await vm.recountSchemaChanges(of: session, profileID: profile.id) }
+        }
+        let isComplete = await vm.harvestGraph(reason: .userAction)
+        counting.cancel()
+        await counting.value
+        #expect(!isComplete)
+        guard case .notChecked(.failed)? = vm.schemaCheck else {
+            Issue.record("\(String(describing: vm.schemaCheck))")
+            return
+        }
+        vm.disconnect()
+    }
+
     @Test func aProductionConnectionSaysWhyItIsNotChecked() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         await vm.connect(profile: makeProfile(envColor: "production"))

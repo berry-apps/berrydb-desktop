@@ -61,6 +61,16 @@ set -- --package-path "$PACKAGE"
 [ -z "$SCRATCH" ] || set -- "$@" --scratch-path "$SCRATCH"
 [ "${BERRYDB_FORCE_RESOLVED:-}" != 1 ] || set -- "$@" --force-resolved-versions
 [ -z "$JOBS" ] || set -- "$@" --jobs "$JOBS"
+# The pass compute-escape-effects records that nothing escapes from a struct
+# passed by its address, as one with a UUID or a Date is, even when the struct
+# holds a closure or an object. Later passes then assume that a call changes
+# nothing through it: they keep values from before the call, move reads out of
+# loops and leave out copies. Seen with Swift 6.2.3, 6.4.4 and the snapshot of
+# 2026-12-11. Every release build has these options, which
+# scripts/test-build-products.sh checks. It also says when a compiler does not
+# need them. Remove them once every compiler that builds a release has the fix
+# for https://github.com/swiftlang/swift/issues/95911.
+[ "$CONFIG" != release ] || set -- "$@" -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
 
 for product in "$PRODUCT" berrydb-mcp berrydb-ssh-supervisor; do
     swift build -c "$CONFIG" "$@" --product "$product"

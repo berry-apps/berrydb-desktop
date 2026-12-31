@@ -70,8 +70,10 @@ die() { printf 'sandbox-gate: %s\n' "$*" >&2; exit 2; }
 build() {
     [ -n "${SIGNING_IDENTITY:-}" ] \
         || die "set SIGNING_IDENTITY to a codesigning identity (security find-identity -v -p codesigning)"
-    swift build -c release --product BerryDBSandboxGate || exit 1
-    swift build -c release --product berrydb-ssh-supervisor || exit 1
+    # The compiler options are those of scripts/build-products.sh, which has
+    # the reason.
+    swift build -c release -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects --product BerryDBSandboxGate || exit 1
+    swift build -c release -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects --product berrydb-ssh-supervisor || exit 1
     local bin
     bin="$(swift build -c release --show-bin-path)" || exit 1
 

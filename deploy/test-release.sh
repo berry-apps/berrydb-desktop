@@ -110,10 +110,11 @@ else
 fi
 D="$TMP/release"
 
+OPTIONS="-Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects "
 # The variables of scripts/build-products.sh decide what is built and where
 # the products are read from.
 grep -q '^make_symbols \.build/release/BerryApp ' "$D/calls.log" \
-  && [ "$(grep -c '^swift build -c release --package-path \. --product ' "$D/calls.log")" = 3 ] \
+  && [ "$(grep -c '^swift build -c release --package-path \. '"$OPTIONS"'--product ' "$D/calls.log")" = 3 ] \
   && pass "the release builds the three products of this package by default" \
   || fail "the release builds the three products of this package by default" "$(cat "$D/calls.log")"
 D="$TMP/build-dir"; make_sandbox "$D"
@@ -126,7 +127,7 @@ run_release "$D" BERRYDB_BUILD_DIR=scratch -- 1.4.0 \
 D="$TMP/package"; make_sandbox "$D"
 run_release "$D" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.4.0 \
   && grep -q '^make_symbols \.\./\.build/release/Other ' "$D/calls.log" \
-  && grep -q '^swift build -c release --package-path \.\. --product Other$' "$D/calls.log" \
+  && grep -q '^swift build -c release --package-path \.\. '"$OPTIONS"'--product Other$' "$D/calls.log" \
   && grep -q '^swift build -c release --package-path \.\. --show-bin-path$' "$D/calls.log" \
   && pass "the release builds and reads the package and app product of the variables" \
   || fail "the release builds and reads the package and app product of the variables" "$(cat "$D/calls.log") $(tail -3 "$D/out")"

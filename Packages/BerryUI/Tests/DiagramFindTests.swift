@@ -191,6 +191,25 @@ struct DiagramFindTests {
         #expect(tab.names.count == 4)
     }
 
+    /// The canvas takes a wish away in the next turn of the main queue. One
+    /// made in between is another one.
+    @Test func aWishMadeWhileTheOneBeforeIsMetIsNotLost() async throws {
+        let tab = Tab(.table(Self.object("orders")))
+        try await tab.settle { tab.state.drawing?.cards.count == 4 && tab.state.canChange }
+        let keys = Server.shopKeys.map { DiagramTarget.keys([DiagramRelationship.id(of: $0)]) }
+        withObservationTracking { _ = tab.state.selection } onChange: {
+            // Comes before the turn in which the canvas takes the first one away.
+            DispatchQueue.main.async { tab.state.wanted = keys[0] }
+        }
+        tab.state.wanted = keys[1]
+        let deadline = ContinuousClock.now + .seconds(20)
+        while tab.state.selection != keys[0], ContinuousClock.now < deadline {
+            tab.window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(tab.state.selection == keys[0])
+    }
+
     @Test func tablesWithoutAPathAreNamedAndNothingMoves() async throws {
         let tab = Tab(.table(Self.object("orders")))
         try await tab.settle { tab.state.drawing?.cards.count == 4 && tab.state.canChange }

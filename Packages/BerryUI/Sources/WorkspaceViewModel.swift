@@ -765,6 +765,9 @@ public final class WorkspaceViewModel {
     /// The line can be in the making twice at once: the last time that began,
     /// and the one on screen.
     @ObservationIgnored private var schemaCheckTurns = (begun: 0, shown: 0)
+    /// What the last pass of this session came to, from before the line about
+    /// it is written.
+    @ObservationIgnored private var lastPassOutcome: HarvestOutcome?
     /// When a statement of this window last changed the schema.
     @ObservationIgnored private var changedSchemaAt: Date?
     /// The transaction in which it did is still open, so that no other
@@ -989,7 +992,9 @@ public final class WorkspaceViewModel {
         await reloadSchemaStatus()
         switch schemaCheck {
         case .unchanged, .changed, .recorded:
-            await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
+            // A pass that failed meanwhile may not have written its line yet.
+            guard let lastPassOutcome else { return }
+            await noteSchemaCheck(lastPassOutcome, session: session, profileID: profileID)
         case .notChecked, nil: break
         }
     }
@@ -3408,6 +3413,7 @@ public final class WorkspaceViewModel {
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
         guard !isClosed, self.session?.id == session.id else { return false }
+        lastPassOutcome = outcome
         await noteSchemaCheck(outcome, session: session, profileID: profileID)
         guard !isClosed, self.session?.id == session.id else { return false }
         readRoutines(routines, after: outcome)
@@ -3436,7 +3442,7 @@ public final class WorkspaceViewModel {
     /// line above the object list counts. Read before the object list, so no
     /// pass of this session can have run yet.
     private func beginSchemaCheck(for session: Session) async {
-        (schemaCheck, isSchemaCheckWithoutRoutines) = (nil, false)
+        (schemaCheck, isSchemaCheckWithoutRoutines, lastPassOutcome) = (nil, false, nil)
         schemaBaseline = nil
         isSchemaChangeOpen = false
         await reloadSchemaBaseline()
@@ -3710,7 +3716,7 @@ public final class WorkspaceViewModel {
         routinesModel.forgetHits()
         graphChangedAt = nil
         (storedSchema, statisticsReadAt, statisticsFailedAt) = (nil, nil, nil)
-        (schemaCheck, isSchemaCheckWithoutRoutines) = (nil, false)
+        (schemaCheck, isSchemaCheckWithoutRoutines, lastPassOutcome) = (nil, false, nil)
         schemaBaseline = nil
         (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
         timelineStart = nil

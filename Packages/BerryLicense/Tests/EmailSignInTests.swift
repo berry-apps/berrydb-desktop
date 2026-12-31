@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
+import Observation
 import Testing
+import os
 
 @testable import BerryLicense
 
@@ -386,5 +388,17 @@ struct EmailSignInTests {
         let client = stubbedClient(RequestLog()) { _ in (200, #"{"plan":"topup","balance_micros":2500000}"#) }
         let balance = try await client.aiBalance(token: "t")
         #expect(balance == AICreditBalance(balanceMicros: 2_500_000, paidCreditMicros: nil, verified: true))
+    }
+
+    /// A token can be left without a license, and then nothing else that the
+    /// sheet shows changes on Sign Out.
+    @Test func signingOutWithoutALicenseIsShown() {
+        let (manager, _) = manager(stubbedClient(RequestLog()) { _ in (500, "{}") }, key: .init())
+        #expect(manager.payload == nil)
+        let told = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = manager.canSignOut(hasStoredToken: true) } onChange: { told.withLock { $0 = true } }
+        manager.forgetLicense()
+        #expect(told.withLock { $0 })
+        #expect(!manager.canSignOut(hasStoredToken: false))
     }
 }

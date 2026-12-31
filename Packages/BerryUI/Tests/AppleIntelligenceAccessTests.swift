@@ -4,7 +4,9 @@ import BerryDriverKit
 import BerryDriverSQLite
 import BerryLicense
 import Foundation
+import Observation
 import Testing
+import os
 
 @testable import BerryStore
 @testable import BerryUI
@@ -60,6 +62,21 @@ struct AppleIntelligenceAccessTests {
             AppleIntelligenceAccess.revoke()
             #expect(AppleIntelligenceAccess.isGranted == false)
         }
+    }
+
+    @Test func aViewLearnsOfTheGrantAndOfItsEnd() {
+        withCleanGrant {
+            #expect(isTold { AppleIntelligenceAccess.grant(email: "dev@example.com") })
+            #expect(isTold { AppleIntelligenceAccess.revoke() })
+        }
+    }
+
+    /// Whether a view that shows the access is drawn again after `change`.
+    private func isTold(of change: () -> Void) -> Bool {
+        let told = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = AppleIntelligenceAccess.isGranted } onChange: { told.withLock { $0 = true } }
+        change()
+        return told.withLock { $0 }
     }
 
     // MARK: - AIPanelController.appleIntelligenceGranted
