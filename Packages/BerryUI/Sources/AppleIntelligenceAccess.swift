@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// A Mac with Apple Intelligence available can use on-device AI
 /// without a paid trial/license — it costs BerryDB nothing to serve. Purely
@@ -10,11 +11,22 @@ import Foundation
 ///
 /// A UI-facing flag, not an entitlement — see
 /// `AIPanelController.appleIntelligenceGranted` for the actual gate.
+@MainActor
 enum AppleIntelligenceAccess {
     private static let emailKey = "berry.ai.appleIntelligenceEmail"
 
+    /// UserDefaults tells no view that the address changed, so reading it
+    /// reads this too.
+    @MainActor @Observable
+    fileprivate final class Changes {
+        var count = 0
+    }
+
+    private static let changes = Changes()
+
     static var grantedEmail: String? {
-        UserDefaults.standard.string(forKey: emailKey)
+        _ = changes.count
+        return UserDefaults.standard.string(forKey: emailKey)
     }
 
     static var isGranted: Bool { grantedEmail != nil }
@@ -24,9 +36,11 @@ enum AppleIntelligenceAccess {
         // The only thing this access grants is on-device — default the
         // toggle on so it isn't immediately inert.
         UserDefaults.standard.set(true, forKey: AppPreference.usesOnDeviceModel)
+        changes.count += 1
     }
 
     static func revoke() {
         UserDefaults.standard.removeObject(forKey: emailKey)
+        changes.count += 1
     }
 }

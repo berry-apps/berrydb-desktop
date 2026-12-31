@@ -67,6 +67,9 @@ public final class LicenseManager {
     /// deletion. The stored token and blob are kept: a cancelled deletion
     /// makes the same token valid again.
     public private(set) var pendingDeletion: PendingDeletion?
+    /// Read by `canSignOut`. The Keychain tells no view that a token is gone,
+    /// and without a license `clear` changes no other property.
+    private var storedLicenseRemovals = 0
 
     private let publicKey: Curve25519.Signing.PublicKey
     private let client: LicenseClient
@@ -440,8 +443,11 @@ public final class LicenseManager {
     /// (an expired trial, or recovering from a stuck mismatch like that),
     /// so gating the button on entitlement hides it exactly when it's
     /// needed most.
-    public var canSignOut: Bool {
-        payload != nil || LicenseKeychain.readToken() != nil
+    public var canSignOut: Bool { canSignOut(hasStoredToken: LicenseKeychain.readToken() != nil) }
+
+    func canSignOut(hasStoredToken: @autoclosure () -> Bool) -> Bool {
+        _ = storedLicenseRemovals
+        return payload != nil || hasStoredToken()
     }
 
     /// The Keychain token, without `apiToken()`'s development fallback, for
@@ -502,6 +508,12 @@ public final class LicenseManager {
     public func clear() {
         try? FileManager.default.removeItem(at: Self.blobURL())
         LicenseKeychain.deleteToken()
+        forgetLicense()
+    }
+
+    /// The part of `clear` in memory, once nothing is stored any more.
+    func forgetLicense() {
+        storedLicenseRemovals += 1
         payload = nil
         status = .none
         pendingDeletion = nil
