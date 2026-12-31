@@ -59,7 +59,6 @@ struct UserPasswordHistoryServerTests {
         do {
             let created = try await RecordedHistory.statements(of: session) {
                 try await design.apply(on: session)
-                // `RecordedHistory` can run this again.
                 for try await _ in session.connection.execute(drop) {}
             }
             #expect(created.contains { $0.sql.contains("CREATE") && $0.sql.contains(SQLSecretRedactor.mask) && $0.status == .success })

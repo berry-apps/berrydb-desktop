@@ -494,21 +494,17 @@ struct ProcessKillTests {
         #expect(error?.localizedDescription.contains("statement timeout") == true)
     }
 
-    /// `RecordedHistory` runs the work again when a suite of another target
-    /// replaced the process-wide sink meanwhile, so the ended sessions are
-    /// counted per run.
     @Test func listAndKillAreNotRecordedInHistory() async throws {
         let fixture = await Self.fixture(lists: [[Self.row()]])
         defer { Task { await fixture.pool.closeAll() } }
 
         let recorded = try await RecordedHistory.statements(of: fixture.session) {
-            let ended = Self.kills(await fixture.script.executed).count
             let listing = try await fixture.monitor.listing(for: fixture.session)
             let target = try #require(listing.sessions.first)
             let outcome = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
             )
             #expect(outcome == .sent)
-            #expect(Self.kills(await fixture.script.executed).count == ended + 1)
+            #expect(Self.kills(await fixture.script.executed).count == 1)
         }
 
         #expect(recorded.map(\.sql) == [])
