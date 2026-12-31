@@ -74,7 +74,8 @@ struct DiagramCanvas: NSViewRepresentable {
         if let drawing = state.drawing { view.show(drawing, restoring: state.viewport, selecting: state.selection) }
         if let wanted = state.wanted {
             view.go(to: wanted)
-            DispatchQueue.main.async { state.wanted = nil }
+            // What is wanted by then can be something else.
+            DispatchQueue.main.async { if state.wanted == wanted { state.wanted = nil } }
         }
         if state.wantsFocus {
             view.canvas.takeFocus()
