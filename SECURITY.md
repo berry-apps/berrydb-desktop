@@ -8,10 +8,10 @@ BerryDB takes the security and privacy of user data and database credentials ser
 
 Only the latest release of BerryDB receives security patches and updates.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+| Version        | Supported          |
+| -------------- | ------------------ |
+| Latest release | :white_check_mark: |
+| Older releases | :x:                |
 
 ---
 
