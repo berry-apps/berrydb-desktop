@@ -223,11 +223,13 @@ struct AIPanelView: View {
         "By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval.",
         "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
     ]
+    /// Shown above them on a Mac whose access is that of the on-device model.
+    static let onDeviceConsent = "With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which this Mac uses only after you sign in."
     static let consentMessage = consentParagraphs.joined(separator: "\n\n")
 
     private var consentText: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Self.consentParagraphs, id: \.self) { paragraph in
+            ForEach((controller.appleIntelligenceGranted ? [Self.onDeviceConsent] : []) + Self.consentParagraphs, id: \.self) { paragraph in
                 Text(L(String.LocalizationValue(paragraph))).fixedSize(horizontal: false, vertical: true)
             }
         }

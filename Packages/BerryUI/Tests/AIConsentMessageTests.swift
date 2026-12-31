@@ -113,7 +113,7 @@ struct AIConsentMessageTests {
     }
 
     @Test func isTranslatedForEveryShippedLanguage() throws {
-        for paragraph in AIPanelView.consentParagraphs {
+        for paragraph in [AIPanelView.onDeviceConsent] + AIPanelView.consentParagraphs {
             #expect(localized(paragraph, in: "en") == paragraph)
             let vietnamese = try #require(localized(paragraph, in: "vi"), "vi.lproj has no entry for \(paragraph)")
             #expect(vietnamese != paragraph)
