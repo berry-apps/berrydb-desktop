@@ -22,6 +22,10 @@ enum AppLauncher {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
+        // The host gets the reason. A message of the system would come up in
+        // front of a person who opened nothing, and AppKit does not report
+        // the error before it is dismissed.
+        configuration.promptsUserIfNeeded = false
         NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
             if let error {
                 HelperBundle.diagnose("cannot open BerryDB (\(error.localizedDescription))")
