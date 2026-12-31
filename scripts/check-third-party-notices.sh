@@ -117,6 +117,8 @@ PACKAGE_TEXTS = TEXTS + "/NOTICE-SwiftPackages.txt"
 FIRST_PARTY = {
     # The page script that calls the vendored Mermaid bundle.
     "Packages/BerryUI/Sources/Resources/mermaid-renderer.js",
+    # Compiles the vendored sqlite-vec.c with one warning turned off.
+    "Packages/BerryStore/Sources/CSQLiteVec/build.c",
     # The module header that includes the FreeTDS headers of the installed
     # library; it carries no FreeTDS code.
     "Packages/BerryDriverSQLServer/Sources/CFreeTDS/shim.h",

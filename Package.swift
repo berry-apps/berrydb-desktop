@@ -420,6 +420,8 @@ let package = Package(
         .target(
             name: "CSQLiteVec",
             path: "Packages/BerryStore/Sources/CSQLiteVec",
+            // build.c includes it.
+            exclude: ["sqlite-vec.c", "LICENSE"],
             cSettings: [.define("SQLITE_CORE")],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
