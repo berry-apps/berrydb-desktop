@@ -61,7 +61,7 @@ struct AcknowledgementsIndexTests {
         #expect(freetds.spdx == "LGPL-2.0-or-later")
         #expect(freetds.url == "https://www.freetds.org/")
         #expect(freetds.copyright == ["Copyright (C) 1998 Brian Bruns"])
-        #expect(freetds.sourceOffer == "https://www.freetds.org/files/stable/freetds-1.6.5.tar.bz2")
+        #expect(freetds.sourceOffer == "https://download.example.com/freetds-1.6.5.tar.bz2")
         #expect(freetds.texts.map(\.role) == ["license", "notice"])
 
         let alpha = try #require(components.first { $0.id == "alpha" })
