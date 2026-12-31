@@ -93,7 +93,12 @@ extension AppleFoundationProvider {
         // The likeliest answer each time, which calls tools more reliably. The
         // limit ends an answer that repeats itself.
         var options = GenerationOptions(maximumResponseTokens: 800)
+        #if compiler(>=6.4)
+        options.samplingMode = .greedy
+        #else
+        // The name in the SDK before Xcode 27.
         options.sampling = .greedy
+        #endif
         var last = ""
         // A snapshot has the whole text so far. It starts anew when the model
         // goes on writing after a tool.
