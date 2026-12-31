@@ -201,7 +201,7 @@ struct QuestionField: View {
     }
 }
 
-/// The small mark in the header of a connection over a network that is not
+/// The small mark in the toolbar of a connection over a network that is not
 /// encrypted, or whose server is not checked. A click leads to its settings.
 struct ServerMark: View {
     let notice: ConnectionTLSText.OpenNotice
@@ -210,10 +210,7 @@ struct ServerMark: View {
     var body: some View {
         Button(action: showSettings) {
             Label(notice.title, systemImage: notice.symbol)
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
         .help(notice.detail)
         .accessibilityLabel(notice.title)
         .accessibilityHint(notice.detail)

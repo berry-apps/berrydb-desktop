@@ -163,6 +163,9 @@ public struct WorkspaceMenuActions {
     /// Nil without a saved connection to a database with tables. They change
     /// nothing in the database, so a read-only connection has them too.
     public var annotations: AnnotationCommands?
+    /// In place of `newTable` on a connection that has collections.
+    public var newCollection: (() -> Void)?
+    public var showArtifacts: (() -> Void)?
 
     /// Whether the menu and the palette offer `screen` now.
     func offers(_ screen: WorkspaceScreen) -> Bool {
@@ -303,7 +306,7 @@ public struct WorkspaceCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     /// Bumped by ShortcutStore on every remap so the menu rebuilds with the
  /// user's combos (shortcut editor).
-    @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
+    @AppStorage(ShortcutStore.revisionKey) private var shortcutsRev = 0
     // Not from `actions`, which there are none of while Settings is in front.
     @AppStorage(AppPreference.warnsBeforeDeletingData) private var warnsBeforeDeletingData = true
     /// `nil` in the App Store build, which has no in-app updater.
@@ -331,20 +334,17 @@ public struct WorkspaceCommands: Commands {
         return ShortcutStore.shared.keyboardShortcut(for: action)
     }
 
+    private func items(_ ids: [String]) -> some View {
+        _ = shortcutsRev
+        return WorkspaceToolItems(sections: [WorkspaceTools.general(ids, actions)], hasShortcuts: true)
+    }
+
     /// Never disabled: without an editor to go to, the command beeps.
     private func editorCommands(_ commands: [EditorCommand]) -> some View {
         _ = shortcutsRev
         return ForEach(commands) { command in
             Button(command.title) { command.send() }
                 .keyboardShortcut(command.keyboardShortcut)
-        }
-    }
-
-    @MainActor
-    private func screenItems(in menu: WorkspaceScreen.Menu) -> some View {
-        ForEach(WorkspaceScreens.listed(in: menu)) { screen in
-            Button(screen.menuTitle) { actions?.openScreen(screen.id) }
-                .disabled(actions?.offers(screen) != true)
         }
     }
 
@@ -367,9 +367,7 @@ public struct WorkspaceCommands: Commands {
             Button(L("New Connection…")) { actions?.newConnection() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             Button(L("Open Sample Database")) { actions?.openSampleDatabase() }
-            Button(L("New SQL Tab")) { actions?.newSQLTab() }
-                .keyboardShortcut(combo(.newSQLTab))
-                .disabled(actions?.canOpenQueryTab != true)
+            items(["new_sql_tab"])
             if let newItemQuery = actions?.newItemQuery {
                 Button(L("New DynamoDB Query")) { newItemQuery() }
             }
@@ -422,75 +420,28 @@ public struct WorkspaceCommands: Commands {
                 .keyboardShortcut(combo(.splitEditor))
                 .disabled(actions?.hasSession != true)
             Divider()
-            Button(L("History")) { actions?.showHistory() }
-                .keyboardShortcut(combo(.history))
-                .disabled(actions?.hasAnySession != true)
-            Button(L("Saved Queries")) { actions?.showSavedQueries() }
-                .keyboardShortcut(combo(.savedQueries))
-                .disabled(actions?.hasAnySession != true)
+            items(["history", "saved_queries", "artifacts"])
             // Not one of `actions`: it needs no connection and no workspace.
             Button(L("Saved Plans")) { openWindow(id: SavedPlansView.windowID) }
         }
 
         CommandMenu(L("Database")) {
-            Button(L("Go to Table…")) { actions?.goToTable() }
-                .keyboardShortcut(combo(.goToTable))
-                .disabled(actions?.hasAnySession != true)
-            Button(L("Open Another Database…")) { actions?.openDatabaseList?() }
-                .disabled(actions?.openDatabaseList == nil)
-            Button(L("Open Diagram")) { actions?.openDiagram?() }
-                .keyboardShortcut(combo(.openDiagram))
-                .disabled(actions?.openDiagram == nil)
-            Button(L("Quick Info")) { actions?.quickInfo?() }
-                .disabled(actions?.quickInfo == nil)
-            Button(L("Show DDL")) { actions?.showDDL?() }
-                .disabled(actions?.showDDL == nil)
+            items(["go_to_table", "open_another_database", "open_diagram", "quick_info", "show_ddl"])
             Divider()
-            Button(L("New Table…")) { actions?.newTable() }
-                .disabled(actions?.hasSession != true || actions?.canWrite != true)
-            Button(L("Import CSV…")) { actions?.importCSV() }
-                .disabled(actions?.canImport != true)
-            Button(L("Import SQL File…")) { actions?.importSQL() }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(actions?.hasSession != true || actions?.canWrite != true)
-            if actions?.processListSupported == true {
-                Button(L("Processes")) { actions?.showProcesses() }
-            }
-            if let showStatements = actions?.showStatements {
-                Button(L("Costly Statements"), action: showStatements)
-            }
-            if actions?.userManagementSupported == true {
-                Button(L("Users")) { actions?.showUsers() }
-            }
+            items(["new_table"])
             Divider()
-            Button(L("Backup…")) { actions?.backup() }
-                .disabled(actions?.hasAnySession != true)
-            Button(L("Restore Database from File…")) { actions?.restoreDump() }
-                .disabled(actions?.hasAnySession != true || actions?.canWrite != true)
-            Divider()
-            Button(L("Compare Schemas…")) { actions?.compareSchemas() }
-                .disabled(actions?.hasSession != true)
-            screenItems(in: .database)
-            Group {
-                Button(L("Export Names and Descriptions…")) { actions?.annotations?.export() }
-                Button(L("Import Names and Descriptions…")) { actions?.annotations?.importFile() }
-                Button(L("Names without a Place…")) { actions?.annotations?.showUnattached() }
+            ForEach(WorkspaceTools.groups(actions), id: \.group) { group, sections in
+                Menu(group.title) { WorkspaceToolItems(sections: sections, hasShortcuts: true) }
             }
-            .disabled(actions?.annotations == nil)
+            WorkspaceToolItems(sections: [WorkspaceTools.ungrouped(actions)])
             Divider()
-            Button(L("Refresh Schema")) { actions?.refreshSchema() }
-                .keyboardShortcut(combo(.refreshSchema))
-                .disabled(actions?.hasSession != true)
-            Button(L("Disconnect")) { actions?.disconnect?() }
-                .disabled(actions?.disconnect == nil)
+            items(["refresh_schema", "disconnect"])
         }
 
         CommandMenu(L("Intelligence")) {
             if actions?.hasIntelligence == true {
-                Button(L("Insights")) { actions?.showInsights() }
-                Button(L("Graph Explorer")) { actions?.showGraphExplorer() }
-                Button(L("Time Machine")) { actions?.showTimeline() }
-                screenItems(in: .intelligence)
+                items(["insights", "graph_explorer", "timeline"])
+                WorkspaceToolItems(sections: [WorkspaceTools.intelligenceScreens(actions)])
                 Divider()
                 Button(LicenseWording.sheetMenuItem()) { actions?.unlockIntelligence() }
             } else {
@@ -501,14 +452,11 @@ public struct WorkspaceCommands: Commands {
         // The standard View menu. macOS adds Show Tab Bar, Show All Tabs and
         // Enter Full Screen to it by itself.
         CommandGroup(after: .sidebar) {
+            ToolbarMenu(actions: actions)
             ButtonLabelsPicker()
             editorCommands([.larger, .smaller, .actualSize])
             Divider()
-            Button(L("Command Palette")) { actions?.commandPalette() }
-                .keyboardShortcut(combo(.commandPalette))
-            Button(L("AI Assistant")) { actions?.toggleAI() }
-                .keyboardShortcut(combo(.aiAssistant))
-                .disabled(actions?.hasSession != true)
+            items(["command_palette", "ai_assistant"])
             Button(L("Ask About This Screen…")) { actions?.askAboutScreen?() }
                 .keyboardShortcut(combo(.askAboutScreen))
                 .disabled(actions?.askAboutScreen == nil)

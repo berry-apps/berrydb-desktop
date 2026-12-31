@@ -425,7 +425,6 @@
 "Import Directly" = "Nhập trực tiếp";
 "This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?" = "Tệp này nặng %.1f MB. Mở tệp SQL lớn trong trình soạn thảo có thể làm ứng dụng chậm. Vẫn mở tệp?";
 "Unable to Open SQL File" = "Không mở được tệp SQL";
-"New SQL/Query Tab" = "Tab SQL/truy vấn mới";
 "AI" = "AI";
 "Close AI Assistant" = "Đóng trợ lý AI";
 "Refresh schema" = "Tải lại schema";
@@ -6498,3 +6497,18 @@
 "The version of “%@” was not given, so equal accounts can still reach different things." = "“%@” không cho biết phiên bản, nên tài khoản giống nhau vẫn có thể truy cập được những thứ khác nhau.";
 "The versions of the servers were not given, so equal accounts can still reach different things." = "Hai máy chủ không cho biết phiên bản, nên tài khoản giống nhau vẫn có thể truy cập được những thứ khác nhau.";
 "The list of accounts says why." = "Danh sách tài khoản cho biết lý do.";
+"Documentation" = "Tài liệu";
+"Import and Backup" = "Nhập và sao lưu";
+"Toolbar" = "Thanh công cụ";
+"Customize Toolbar…" = "Tùy chỉnh thanh công cụ…";
+"In the Toolbar" = "Trên thanh công cụ";
+"Whole Groups" = "Cả nhóm";
+"No buttons" = "Không có nút nào";
+"Use Standard Buttons" = "Dùng bộ nút mặc định";
+"Add to Toolbar" = "Thêm vào thanh công cụ";
+"Remove from Toolbar" = "Bỏ khỏi thanh công cụ";
+"Menu" = "Menu";
+"Keep the buttons you use most. What you leave out stays in the menus. The first nine commands also run with ⌥⌘1 to ⌥⌘9. Names are shown where all buttons fit with them." = "Giữ những nút hay dùng nhất. Nút bỏ ra vẫn còn trong menu. Chín lệnh đầu tiên còn chạy được bằng ⌥⌘1 đến ⌥⌘9. Tên nút hiện khi đủ chỗ cho mọi nút.";
+"Add “%@” to the toolbar" = "Thêm “%@” vào thanh công cụ";
+"Remove “%@” from the toolbar" = "Bỏ “%@” khỏi thanh công cụ";
+"What the assistant saved" = "Những gì trợ lý đã lưu";

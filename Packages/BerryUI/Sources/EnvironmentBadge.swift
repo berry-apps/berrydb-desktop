@@ -64,9 +64,6 @@ extension EnvironmentLabel.Color {
 /// a colour alone says nothing in greyscale or to VoiceOver.
 struct EnvironmentBadge: View {
     let label: EnvironmentLabel
-    /// Read out with the label where the badge is the only place that names
-    /// the connection.
-    var connectionName: String?
     /// Where nothing beside the badge needs the room.
     var isWhole = false
     @Environment(\.colorSchemeContrast) private var contrast
@@ -88,19 +85,18 @@ struct EnvironmentBadge: View {
             }
             .foregroundStyle(.white)
             .help(label.title)
-            .accessibilityLabel(connectionName.map { "\($0), \(label.title)" } ?? label.title)
+            .accessibilityLabel(label.title)
     }
 }
 
 /// The badge of the window's connection and whether it is read-only, nothing
 /// for one that is neither labelled nor read-only.
 struct WindowEnvironmentBadge: View {
-    var connectionName: String?
     @Environment(\.connectionEnvironment) private var label
     @Environment(\.isReadOnlyConnection) private var isReadOnly
 
     var body: some View {
-        if let label { EnvironmentBadge(label: label, connectionName: connectionName) }
+        if let label { EnvironmentBadge(label: label) }
         if isReadOnly { ReadOnlyBadge() }
     }
 }

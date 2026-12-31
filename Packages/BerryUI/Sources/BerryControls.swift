@@ -129,6 +129,7 @@ extension ButtonStyle where Self == IconButtonStyle {
 /// in label mode: users can switch between compact icons and
 /// icon + text without the views changing shape logic.
 struct IconOrTitledLabelStyle: LabelStyle {
+    static let titleSize: CGFloat = 11.5
     var showsTitle: Bool
 
     func makeBody(configuration: Configuration) -> some View {
@@ -136,7 +137,7 @@ struct IconOrTitledLabelStyle: LabelStyle {
             configuration.icon.accessibilityHidden(true)
             if showsTitle {
                 configuration.title
-                    .font(BerryTheme.Typeface.ui(11.5, .medium))
+                    .font(BerryTheme.Typeface.ui(Self.titleSize, .medium))
             }
         }
         // Without its title a button would be read by the name of its symbol.

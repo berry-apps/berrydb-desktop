@@ -3,27 +3,49 @@ import BerryAI
 import BerryStore
 import SwiftUI
 
+/// Which pane the Settings window shows, so that a command elsewhere can open
+/// it at one.
+@MainActor @Observable
+final class SettingsPlace {
+    enum Pane: Hashable { case general, toolbar, editor, queries, assistant, shortcuts, ssh, agents }
+
+    static let shared = SettingsPlace()
+    var pane = Pane.general
+}
+
 /// The Settings window (⌘,): one pane for each kind of preference.
 public struct SettingsWindowView: View {
+    @Bindable private var place = SettingsPlace.shared
+
     public init() {}
 
     public var body: some View {
-        TabView {
+        TabView(selection: $place.pane) {
             GeneralSettingsView()
                 .tabItem { Label(L("General"), systemImage: "gearshape") }
+                .tag(SettingsPlace.Pane.general)
+            ToolbarSettingsView()
+                .tabItem { Label(L("Toolbar"), systemImage: "menubar.rectangle") }
+                .tag(SettingsPlace.Pane.toolbar)
             EditorSettingsView()
                 .tabItem { Label(L("Editor"), systemImage: "curlybraces") }
+                .tag(SettingsPlace.Pane.editor)
             QuerySettingsView()
                 .tabItem { Label(L("Queries"), systemImage: "play.rectangle") }
+                .tag(SettingsPlace.Pane.queries)
             AssistantSettingsView()
                 .tabItem { Label(L("Assistant"), systemImage: "sparkles") }
+                .tag(SettingsPlace.Pane.assistant)
             ShortcutSettingsView()
                 .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
+                .tag(SettingsPlace.Pane.shortcuts)
             SSHServersSettingsView()
                 .tabItem { Label(L("SSH"), systemImage: "lock.shield") }
+                .tag(SettingsPlace.Pane.ssh)
             StoreGate { MCPProjectsSettingsView() }
                 .frame(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
                 .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
+                .tag(SettingsPlace.Pane.agents)
         }
     }
 }
@@ -43,7 +65,7 @@ private struct SettingsForm<Content: View>: View {
     }
 }
 
-private struct SettingsNote: View {
+struct SettingsNote: View {
     let text: String
 
     init(_ text: String) { self.text = text }

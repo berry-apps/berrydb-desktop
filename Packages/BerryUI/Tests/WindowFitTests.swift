@@ -132,6 +132,8 @@ struct WindowFitTests {
         for (index, tab) in tabs.enumerated() {
             vm.focusTab(tab.id, inGroup: first.id)
             try await expectFit("\(layout)-\(names[tab.id] ?? "\(index)-\(tab.title.prefix(12))")".replacingOccurrences(of: "/", with: "-"), window)
+            // The warning stays when buttons go into the overflow menu.
+            if vm.tunnelWatch != nil { #expect(window.toolbar?.visibleItems?.contains { $0.label == "SSH" } == true) }
         }
     }
 

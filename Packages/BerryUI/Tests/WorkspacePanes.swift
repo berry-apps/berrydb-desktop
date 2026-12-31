@@ -35,13 +35,13 @@ enum WorkspacePanes {
     /// sidebar, and the toolbar over the top of the content.
     static func openSmallestWindow(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .objects, showsAIPanel: Bool = false,
-        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared
+        columnVisibility: NavigationSplitViewVisibility = .all, crashReports: CrashReports = .shared, defaults: UserDefaults = .standard
     ) throws -> (workspace: WorkspaceView, window: NSWindow) {
         let workspace = try makeWorkspace(
             vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility, crashReports: crashReports
         )
         let least = WorkspaceView.minimumSize
-        return (workspace, openWindow(workspace.frame(minWidth: least.width, minHeight: least.height), size: least))
+        return (workspace, openWindow(workspace.frame(minWidth: least.width, minHeight: least.height).defaultAppStorage(defaults), size: least))
     }
 
     /// A window of the app around `content`, with `size` below its toolbar.

@@ -425,7 +425,6 @@
 "Import Directly" = "Import Directly";
 "This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?" = "This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?";
 "Unable to Open SQL File" = "Unable to Open SQL File";
-"New SQL/Query Tab" = "New SQL/Query Tab";
 "AI" = "AI";
 "Close AI Assistant" = "Close AI Assistant";
 "Refresh schema" = "Refresh schema";
@@ -6498,3 +6497,18 @@
 "The version of “%@” was not given, so equal accounts can still reach different things." = "The version of “%@” was not given, so equal accounts can still reach different things.";
 "The versions of the servers were not given, so equal accounts can still reach different things." = "The versions of the servers were not given, so equal accounts can still reach different things.";
 "The list of accounts says why." = "The list of accounts says why.";
+"Documentation" = "Documentation";
+"Import and Backup" = "Import and Backup";
+"Toolbar" = "Toolbar";
+"Customize Toolbar…" = "Customize Toolbar…";
+"In the Toolbar" = "In the Toolbar";
+"Whole Groups" = "Whole Groups";
+"No buttons" = "No buttons";
+"Use Standard Buttons" = "Use Standard Buttons";
+"Add to Toolbar" = "Add to Toolbar";
+"Remove from Toolbar" = "Remove from Toolbar";
+"Menu" = "Menu";
+"Keep the buttons you use most. What you leave out stays in the menus. The first nine commands also run with ⌥⌘1 to ⌥⌘9. Names are shown where all buttons fit with them." = "Keep the buttons you use most. What you leave out stays in the menus. The first nine commands also run with ⌥⌘1 to ⌥⌘9. Names are shown where all buttons fit with them.";
+"Add “%@” to the toolbar" = "Add “%@” to the toolbar";
+"Remove “%@” from the toolbar" = "Remove “%@” from the toolbar";
+"What the assistant saved" = "What the assistant saved";

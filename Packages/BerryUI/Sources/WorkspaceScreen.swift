@@ -35,6 +35,9 @@ public struct WorkspaceScreen: Identifiable {
     public let title: String
     public let systemImage: String
     public let menu: Menu
+    /// The part of the Database menu that lists it. Without one it stands by
+    /// itself below them.
+    public let group: WorkspaceToolGroup?
     /// Whether the menu and the palette offer it now, in the Intelligence menu
     /// only while that feature is unlocked as well. Asked on every change of
     /// the window, so it has to be cheap.
@@ -59,7 +62,7 @@ public struct WorkspaceScreen: Identifiable {
     private(set) var staysInMainWindow = false
 
     public init(
-        id: String, title: String, systemImage: String, menu: Menu,
+        id: String, title: String, systemImage: String, menu: Menu, group: WorkspaceToolGroup? = nil,
         isEnabled: @escaping @MainActor (WorkspaceViewModel) -> Bool,
         onOpen: @escaping @MainActor (WorkspaceViewModel) -> Void,
         facts: @escaping @MainActor (WorkspaceViewModel) -> [String],
@@ -70,6 +73,7 @@ public struct WorkspaceScreen: Identifiable {
         self.title = title
         self.systemImage = systemImage
         self.menu = menu
+        self.group = group
         self.isEnabled = isEnabled
         self.onOpen = onOpen
         self.facts = facts
@@ -130,7 +134,7 @@ extension WorkspaceScreen {
     /// The schema the open connection should have, and what differs from it.
     @MainActor static var schemaBaseline: WorkspaceScreen {
         var screen = WorkspaceScreen(
-            id: schemaBaselineID, title: L("Schema Baseline"), systemImage: "pin", menu: .database,
+            id: schemaBaselineID, title: L("Schema Baseline"), systemImage: "pin", menu: .database, group: .compare,
             isEnabled: { $0.session != nil },
             onOpen: { $0.openSchemaBaseline() },
             // The baseline can be the schema of a connection the assistant is
@@ -151,7 +155,7 @@ extension WorkspaceScreen {
     /// The functions, procedures and triggers of the open connection.
     @MainActor static var routines: WorkspaceScreen {
         var screen = WorkspaceScreen(
-            id: routinesID, title: L("Routines"), systemImage: "function", menu: .database,
+            id: routinesID, title: L("Routines"), systemImage: "function", menu: .database, group: .search,
             isEnabled: { $0.session != nil && $0.intelligenceEntitled },
             onOpen: { _ in },
             facts: { $0.routinesModel.facts },
@@ -167,7 +171,8 @@ extension WorkspaceScreen {
     /// The accounts of two saved connections, none of which has to be open.
     @MainActor static var accessCompare: WorkspaceScreen {
         var screen = WorkspaceScreen(
-            id: accessCompareID, title: L("Compare Users and Privileges"), systemImage: "person.line.dotted.person", menu: .database,
+            id: accessCompareID, title: L("Compare Users and Privileges"), systemImage: "person.line.dotted.person",
+            menu: .database, group: .compare,
             isEnabled: { _ in true },
             onOpen: { $0.openAccessCompare() },
             // The assistant can be off for the connection on either side, and
