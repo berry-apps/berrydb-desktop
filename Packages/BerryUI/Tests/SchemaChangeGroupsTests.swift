@@ -218,7 +218,7 @@ struct SchemaChangeGroupsTests {
             "First recorded check: %lld objects", "Changes to functions, procedures and triggers: %lld", "Nothing earlier to compare against.",
             "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.",
             "Sample", "Recorded schema changes",
-            "Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again.",
+            "Sample data: this change came with the sample database, to show what Schema History records. Its details age out like those of any change; Reset Sample… records them again.",
             "Reading the changes…", "Reading more changes…", "The changes could not be read: %@",
             "The details of this change are no longer kept.", "Select a change", "Pick a date to see what changed.",
             "Not in the object list of this connection.",
@@ -228,7 +228,7 @@ struct SchemaChangeGroupsTests {
             "Details of old changes are not kept, so some can be missing here.",
             "%@ is not recorded",
             "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded.",
-            "Show Changes in Time Machine",
+            "Show Changes in Schema History",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "\(language).lproj has no entry for \(key)")

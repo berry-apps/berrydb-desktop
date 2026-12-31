@@ -104,7 +104,7 @@ private struct RoutineParts: View {
         // The button of the bar is for the page, and each of several has a
         // history of its own.
         if isOneOfSeveral, hasHistory {
-            Button(L("Show Changes in Time Machine")) { onAction(.showHistory(routine.id)) }
+            Button(L("Show Changes in Schema History")) { onAction(.showHistory(routine.id)) }
                 .buttonStyle(.link)
                 .font(.callout)
                 .padding(.vertical, 3)

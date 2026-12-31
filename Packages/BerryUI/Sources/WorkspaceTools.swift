@@ -85,7 +85,7 @@ enum WorkspaceTools {
             ], [
                 tool("backup", L("Backup…"), WorkspaceToolKind.backup.systemImage, if: actions?.hasAnySession, actions?.backup),
                 tool(
-                    "restore", L("Restore Database from File…"), "externaldrive.badge.timemachine",
+                    "restore", L("Restore Database from File…"), "externaldrive.badge.checkmark",
                     if: actions?.hasAnySession == true && actions?.canWrite == true, writes: true, actions?.restoreDump
                 ),
             ] + screens]
@@ -122,7 +122,7 @@ enum WorkspaceTools {
             tool("ai_assistant", L("AI Assistant"), "sparkles", if: hasAny, shortcut: shortcut(.aiAssistant), actions?.toggleAI),
             tool("insights", L("Insights"), WorkspaceToolKind.insights.systemImage, if: hasIntelligence, actions?.showInsights),
             tool("graph_explorer", L("Graph Explorer"), WorkspaceToolKind.graphExplorer.systemImage, if: hasIntelligence, actions?.showGraphExplorer),
-            tool("timeline", L("Time Machine"), WorkspaceToolKind.timeline.systemImage, if: hasIntelligence, actions?.showTimeline),
+            tool("timeline", L("Schema History"), WorkspaceToolKind.timeline.systemImage, if: hasIntelligence, actions?.showTimeline),
         ] + ungrouped(actions) + intelligenceScreens(actions) + [
             tool("license", LicenseWording.sheetButtonLabel(), LicenseWording.sheetSystemImage(), actions?.unlockIntelligence),
         ]

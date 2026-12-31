@@ -196,7 +196,7 @@
 "faster" = "faster";
 "slower" = "slower";
 "Not saved: %@" = "Not saved: %@";
-"Not saved: this license does not include Intelligence." = "Not saved: this license does not include Intelligence.";
+"Not saved: Intelligence is not available." = "Not saved: Intelligence is not available.";
 "Not saved: Replay needs a saved connection." = "Not saved: Replay needs a saved connection.";
 "Not saved: BerryDB could not open its data store." = "Not saved: BerryDB could not open its data store.";
 "Not saved: this result was not run in this tab." = "Not saved: this result was not run in this tab.";
@@ -254,7 +254,7 @@
 "New chat" = "New chat";
 "Use on-device model (Apple Intelligence)" = "Use on-device model (Apple Intelligence)";
 "Your session has expired or is not authorized (401)." = "Your session has expired or is not authorized (401).";
-"AI token quota exhausted for this billing period." = "AI token quota exhausted for this billing period.";
+"Your AI allowance is used up. Add AI credit to keep using AI." = "Your AI allowance is used up. Add AI credit to keep using AI.";
 "Editing message" = "Editing message";
 "Edit Message" = "Edit Message";
 "Copy message" = "Copy message";
@@ -786,7 +786,7 @@
 "AI Assistant" = "AI Assistant";
 "Connect to a database to use the AI assistant." = "Connect to a database to use the AI assistant.";
 "AI needs a trial or license" = "AI needs a trial or license";
-"BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit." = "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit.";
+"Start a free trial to use the AI assistant. After it, the assistant uses pay-as-you-go AI credit." = "Start a free trial to use the AI assistant. After it, the assistant uses pay-as-you-go AI credit.";
 "Get started" = "Get started";
 "AI is off for this connection" = "AI is off for this connection";
 "This connection is labelled production, so AI is off by default." = "This connection is labelled production, so AI is off by default.";
@@ -834,7 +834,6 @@
 "an intermediate developer" = "an intermediate developer";
 "an advanced developer" = "an advanced developer";
 "a DBA" = "a DBA";
-"Upgrade" = "Upgrade";
 "Add Credit" = "Add Credit";
 "Open License" = "Open License";
 "Your AI credit balance is empty." = "Your AI credit balance is empty.";
@@ -1160,8 +1159,8 @@
 "Nothing is indexed for this connection yet. Every schema is indexed when it connects." = "Nothing is indexed for this connection yet. Every schema is indexed when it connects.";
 "More than 20,000 tables — pick the schemas to index" = "More than 20,000 tables — pick the schemas to index";
 
-/* Time Machine Timeline */
-"Time Machine" = "Time Machine";
+/* Schema history */
+"Schema History" = "Schema History";
 "Schema change history" = "Schema change history";
 "%lld added" = "%lld added";
 "%lld changed" = "%lld changed";
@@ -1198,7 +1197,7 @@
 "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here." = "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.";
 "Sample" = "Sample";
 "Recorded schema changes" = "Recorded schema changes";
-"Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again." = "Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again.";
+"Sample data: this change came with the sample database, to show what Schema History records. Its details age out like those of any change; Reset Sample… records them again." = "Sample data: this change came with the sample database, to show what Schema History records. Its details age out like those of any change; Reset Sample… records them again.";
 "Reading the changes…" = "Reading the changes…";
 "Reading more changes…" = "Reading more changes…";
 "The changes could not be read: %@" = "The changes could not be read: %@";
@@ -1218,7 +1217,7 @@
 "the result could not be saved" = "the result could not be saved";
 "the database did not answer a read of its schema" = "the database did not answer a read of its schema";
 "the last check did not finish" = "the last check did not finish";
-"Show these changes in Time Machine" = "Show these changes in Time Machine";
+"Show these changes in Schema History" = "Show these changes in Schema History";
 "Show All Changes" = "Show All Changes";
 "Show only the changes of %@" = "Show only the changes of %@";
 "No recorded changes of %@" = "No recorded changes of %@";
@@ -1226,7 +1225,7 @@
 "Details of old changes are not kept, so some can be missing here." = "Details of old changes are not kept, so some can be missing here.";
 "%@ is not recorded" = "%@ is not recorded";
 "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded." = "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded.";
-"Show Changes in Time Machine" = "Show Changes in Time Machine";
+"Show Changes in Schema History" = "Show Changes in Schema History";
 "1 schema change since %@" = "1 schema change since %@";
 "First recorded check: %lld objects" = "First recorded check: %lld objects";
 "Nothing earlier to compare against." = "Nothing earlier to compare against.";
@@ -1433,7 +1432,6 @@
 "More" = "More";
 
 /* Tier Intelligence gating (Q15) */
-"Unlock Intelligence…" = "Unlock Intelligence…";
 
 /* TLS mode caption (security hardening) */
 "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production." = "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production.";
@@ -1544,7 +1542,7 @@
 "Reset Local Data…" = "Reset Local Data…";
 "Reset local data?" = "Reset local data?";
 "Reset & Quit" = "Reset & Quit";
-"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, your account, settings and passwords in the keychain stay." = "This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, your account, settings and passwords in the keychain stay.";
 
 /* Result tabs */
 "Message" = "Message";
@@ -4405,6 +4403,7 @@
 "%lld of %lld entries fit into one question." = "%lld of %lld entries fit into one question.";
 "Connect to a database first." = "Connect to a database first.";
 "The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start." = "The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start.";
+"The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start." = "The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start.";
 "The assistant is off for this connection, so nothing about it is sent. You can turn it on in its panel." = "The assistant is off for this connection, so nothing about it is sent. You can turn it on in its panel.";
 "The assistant asks for your consent once for each connection. Its panel says what is sent and turns it on." = "The assistant asks for your consent once for each connection. Its panel says what is sent and turns it on.";
 "What depends on it is still being read." = "What depends on it is still being read.";
@@ -6153,7 +6152,7 @@
 "The kept texts could not be read." = "The kept texts could not be read.";
 "Last kept text" = "Last kept text";
 "No text of it is kept." = "No text of it is kept.";
-"A baseline holds tables and views only. Changes to functions, procedures and triggers are in Time Machine." = "A baseline holds tables and views only. Changes to functions, procedures and triggers are in Time Machine.";
+"A baseline holds tables and views only. Changes to functions, procedures and triggers are in Schema History." = "A baseline holds tables and views only. Changes to functions, procedures and triggers are in Schema History.";
 "Functions, procedures and triggers are not kept with it." = "Functions, procedures and triggers are not kept with it.";
 "Functions, procedures and triggers that use it, as the server says: %@" = "Functions, procedures and triggers that use it, as the server says: %@";
 "Functions, procedures and triggers whose text names it: %@" = "Functions, procedures and triggers whose text names it: %@";

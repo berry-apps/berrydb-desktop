@@ -155,7 +155,7 @@ struct LocalDataSection: View {
             Button(L("Reset & Quit"), role: .destructive) { reset() }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay."))
+            Text(L("This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, your account, settings and passwords in the keychain stay."))
         }
     }
 

@@ -2,7 +2,7 @@ import BerryGraph
 import SwiftUI
 
 /// How current the stored schema of the open connection is and, where there
-/// is none, why. Graph Explorer, Time Machine and Insights all read that
+/// is none, why. Graph Explorer, Schema History and Insights all read that
 /// copy, so they say this in the same words.
 public struct StoredSchemaStatus: Equatable, Sendable {
     /// What decides whether the schema of a connection is read at all.

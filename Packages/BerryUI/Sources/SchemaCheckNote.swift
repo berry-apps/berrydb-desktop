@@ -70,7 +70,7 @@ public enum SchemaCheckNote: Equatable, Sendable {
 }
 
 /// One line, not a dialog: it takes no focus and asks nothing. With changes
-/// it is a button that opens Time Machine at the oldest of them.
+/// it is a button that opens Schema History at the oldest of them.
 struct SchemaCheckLine: View {
     let note: SchemaCheckNote
     var isWithoutRoutines = false
@@ -90,8 +90,8 @@ struct SchemaCheckLine: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("Show these changes in Time Machine"))
-                .accessibilityHint(L("Show these changes in Time Machine"))
+                .help(L("Show these changes in Schema History"))
+                .accessibilityHint(L("Show these changes in Schema History"))
             } else {
                 label.foregroundStyle(.secondary)
             }

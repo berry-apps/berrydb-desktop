@@ -115,7 +115,7 @@ struct ObjectTabView: View {
         // It is read from the store, and one that is gone has its last text
         // there.
         if !state.hasRows, hasHistory {
-            button(L("Time Machine"), WorkspaceToolKind.timeline.systemImage, help: L("Show Changes in Time Machine")) {
+            button(L("Schema History"), WorkspaceToolKind.timeline.systemImage, help: L("Show Changes in Schema History")) {
                 onAction(.showHistory(nil))
             }
         }

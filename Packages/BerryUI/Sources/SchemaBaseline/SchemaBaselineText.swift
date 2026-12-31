@@ -21,7 +21,7 @@ enum SchemaBaselineText {
 
     static func pinned(_ baseline: SchemaBaseline) -> String { L("Pinned on \(text(baseline.pinnedAt)).") }
 
-    static var covers: String { L("A baseline holds tables and views only. Changes to functions, procedures and triggers are in Time Machine.") }
+    static var covers: String { L("A baseline holds tables and views only. Changes to functions, procedures and triggers are in Schema History.") }
 
     // MARK: The last check
 

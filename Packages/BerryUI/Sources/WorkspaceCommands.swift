@@ -439,14 +439,11 @@ public struct WorkspaceCommands: Commands {
         }
 
         CommandMenu(L("Intelligence")) {
-            if actions?.hasIntelligence == true {
-                items(["insights", "graph_explorer", "timeline"])
-                WorkspaceToolItems(sections: [WorkspaceTools.intelligenceScreens(actions)])
-                Divider()
-                Button(LicenseWording.sheetMenuItem()) { actions?.unlockIntelligence() }
-            } else {
-                Button(L("Unlock Intelligence…")) { actions?.unlockIntelligence() }
-            }
+            items(["insights", "graph_explorer", "timeline"])
+            WorkspaceToolItems(sections: [WorkspaceTools.intelligenceScreens(actions)])
+            Divider()
+            Button(LicenseWording.sheetMenuItem()) { actions?.unlockIntelligence() }
+                .disabled(actions == nil)
         }
 
         // The standard View menu. macOS adds Show Tab Bar, Show All Tabs and

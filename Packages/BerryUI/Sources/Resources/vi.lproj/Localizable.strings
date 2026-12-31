@@ -196,7 +196,7 @@
 "faster" = "nhanh hơn";
 "slower" = "chậm hơn";
 "Not saved: %@" = "Chưa lưu: %@";
-"Not saved: this license does not include Intelligence." = "Chưa lưu: giấy phép này không gồm Intelligence.";
+"Not saved: Intelligence is not available." = "Chưa lưu: Intelligence không dùng được.";
 "Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
 "Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
 "Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
@@ -254,7 +254,7 @@
 "New chat" = "Hội thoại mới";
 "Use on-device model (Apple Intelligence)" = "Dùng mô hình trên máy (Apple Intelligence)";
 "Your session has expired or is not authorized (401)." = "Phiên đăng nhập đã hết hạn hoặc không có quyền (401).";
-"AI token quota exhausted for this billing period." = "Đã dùng hết hạn mức token AI của kỳ thanh toán này.";
+"Your AI allowance is used up. Add AI credit to keep using AI." = "Đã dùng hết hạn mức AI. Hãy nạp thêm credit AI để dùng tiếp.";
 "Editing message" = "Đang sửa tin nhắn";
 "Edit Message" = "Sửa tin nhắn";
 "Copy message" = "Sao chép tin nhắn";
@@ -786,7 +786,7 @@
 "AI Assistant" = "Trợ lý AI";
 "Connect to a database to use the AI assistant." = "Kết nối tới một cơ sở dữ liệu để dùng trợ lý AI.";
 "AI needs a trial or license" = "AI cần dùng thử hoặc license";
-"BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit." = "Bản thân BerryDB miễn phí — hãy bắt đầu dùng thử để dùng trợ lý AI, tính phí theo dạng nạp tiền trả trước.";
+"Start a free trial to use the AI assistant. After it, the assistant uses pay-as-you-go AI credit." = "Bắt đầu dùng thử miễn phí để dùng trợ lý AI. Sau đó trợ lý dùng credit AI, dùng đến đâu trả đến đó.";
 "Get started" = "Bắt đầu";
 "AI is off for this connection" = "AI đang tắt cho kết nối này";
 "This connection is labelled production, so AI is off by default." = "Kết nối này gắn nhãn production nên AI mặc định tắt.";
@@ -834,7 +834,6 @@
 "an intermediate developer" = "developer trung cấp";
 "an advanced developer" = "developer nâng cao";
 "a DBA" = "một DBA";
-"Upgrade" = "Nâng gói";
 "Add Credit" = "Nạp tiền";
 "Open License" = "Mở License";
 "Your AI credit balance is empty." = "Số dư AI của bạn đã hết.";
@@ -1160,8 +1159,8 @@
 "Nothing is indexed for this connection yet. Every schema is indexed when it connects." = "Kết nối này chưa được lập chỉ mục. Mọi schema sẽ được lập chỉ mục khi kết nối.";
 "More than 20,000 tables — pick the schemas to index" = "Hơn 20.000 bảng — hãy chọn các schema cần lập chỉ mục";
 
-/* Time Machine Timeline */
-"Time Machine" = "Time Machine";
+/* Schema history */
+"Schema History" = "Lịch sử schema";
 "Schema change history" = "Lịch sử thay đổi schema";
 "%lld added" = "%lld thêm";
 "%lld changed" = "%lld thay đổi";
@@ -1198,7 +1197,7 @@
 "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here." = "Schema được ghi lại khi mở kết nối và mỗi lần làm mới. Mọi thay đổi tìm thấy khi đó được liệt kê ở đây.";
 "Sample" = "Mẫu";
 "Recorded schema changes" = "Các thay đổi schema đã ghi";
-"Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again." = "Dữ liệu mẫu: thay đổi này đi kèm cơ sở dữ liệu mẫu, để cho thấy Time Machine ghi lại những gì. Chi tiết của thay đổi này cũng hết hạn lưu như mọi thay đổi khác; “Đặt lại mẫu…” sẽ ghi chúng lại từ đầu.";
+"Sample data: this change came with the sample database, to show what Schema History records. Its details age out like those of any change; Reset Sample… records them again." = "Dữ liệu mẫu: thay đổi này đi kèm cơ sở dữ liệu mẫu, để cho thấy Lịch sử schema ghi lại những gì. Chi tiết của thay đổi này cũng hết hạn lưu như mọi thay đổi khác; “Đặt lại mẫu…” sẽ ghi chúng lại từ đầu.";
 "Reading the changes…" = "Đang đọc các thay đổi…";
 "Reading more changes…" = "Đang đọc thêm thay đổi…";
 "The changes could not be read: %@" = "Không đọc được các thay đổi: %@";
@@ -1218,7 +1217,7 @@
 "the result could not be saved" = "không lưu được kết quả";
 "the database did not answer a read of its schema" = "cơ sở dữ liệu không trả lời lệnh đọc schema";
 "the last check did not finish" = "lần kiểm tra gần nhất chưa hoàn tất";
-"Show these changes in Time Machine" = "Xem các thay đổi này trong Time Machine";
+"Show these changes in Schema History" = "Xem các thay đổi này trong Lịch sử schema";
 "Show All Changes" = "Hiện mọi thay đổi";
 "Show only the changes of %@" = "Chỉ xem thay đổi của %@";
 "No recorded changes of %@" = "Chưa ghi nhận thay đổi nào của %@";
@@ -1226,7 +1225,7 @@
 "Details of old changes are not kept, so some can be missing here." = "Chi tiết của các thay đổi cũ không được giữ lại, nên ở đây có thể thiếu một số thay đổi.";
 "%@ is not recorded" = "%@ không được ghi lại";
 "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded." = "Lịch sử của kết nối này không có đối tượng này. Mục “Schema cần lập chỉ mục…” trong menu ngữ cảnh của kết nối quy định những schema nào được ghi lại.";
-"Show Changes in Time Machine" = "Xem thay đổi trong Time Machine";
+"Show Changes in Schema History" = "Xem thay đổi trong Lịch sử schema";
 "1 schema change since %@" = "1 thay đổi schema kể từ %@";
 "First recorded check: %lld objects" = "Lần kiểm tra đầu tiên được ghi: %lld đối tượng";
 "Nothing earlier to compare against." = "Không có gì trước đó để so sánh.";
@@ -1433,7 +1432,6 @@
 "More" = "Thêm";
 
 /* Tier Intelligence gating (Q15) */
-"Unlock Intelligence…" = "Mở khóa Intelligence…";
 
 /* TLS mode caption (security hardening) */
 "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production." = "Đã mã hóa nhưng không kiểm tra chứng chỉ máy chủ. Dùng “Xác minh chứng chỉ” cho production.";
@@ -1544,7 +1542,7 @@
 "Reset Local Data…" = "Xóa dữ liệu cục bộ…";
 "Reset local data?" = "Xóa dữ liệu cục bộ?";
 "Reset & Quit" = "Xóa & Thoát";
-"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "Thao tác này xóa kết nối, truy vấn đã lưu, lịch sử truy vấn, nội dung các tab truy vấn, hội thoại với trợ lý, artifact, lịch sử schema cùng các mốc đã đặt tên và dự án của AI agent. Không thể hoàn tác. Bản sao lưu, giấy phép, cài đặt và mật khẩu trong Keychain được giữ lại.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, your account, settings and passwords in the keychain stay." = "Thao tác này xóa kết nối, truy vấn đã lưu, lịch sử truy vấn, nội dung các tab truy vấn, hội thoại với trợ lý, artifact, lịch sử schema cùng các mốc đã đặt tên và dự án của AI agent. Không thể hoàn tác. Bản sao lưu, tài khoản, cài đặt và mật khẩu trong Keychain được giữ lại.";
 
 /* Result tabs */
 "Message" = "Thông báo";
@@ -4405,6 +4403,7 @@
 "%lld of %lld entries fit into one question." = "Một câu hỏi chứa được %lld trên %lld mục.";
 "Connect to a database first." = "Hãy kết nối tới một cơ sở dữ liệu trước.";
 "The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start." = "Trợ lý cần bản dùng thử, giấy phép hoặc Apple Intelligence. Bảng trợ lý hướng dẫn cách bắt đầu.";
+"The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start." = "Trợ lý cần bản dùng thử miễn phí, credit AI hoặc Apple Intelligence. Bảng trợ lý hướng dẫn cách bắt đầu.";
 "The assistant is off for this connection, so nothing about it is sent. You can turn it on in its panel." = "Trợ lý đang tắt cho kết nối này nên không có gì được gửi đi. Có thể bật trong bảng trợ lý.";
 "The assistant asks for your consent once for each connection. Its panel says what is sent and turns it on." = "Trợ lý cần được đồng ý một lần cho mỗi kết nối. Bảng trợ lý cho biết nội dung được gửi và bật trợ lý.";
 "What depends on it is still being read." = "Đang đọc những gì phụ thuộc vào mục này.";
@@ -6152,7 +6151,7 @@
 "The kept texts could not be read." = "Không đọc được nội dung đã lưu.";
 "Last kept text" = "Nội dung đã lưu gần nhất";
 "No text of it is kept." = "Không có nội dung nào được lưu.";
-"A baseline holds tables and views only. Changes to functions, procedures and triggers are in Time Machine." = "Schema chuẩn chỉ gồm bảng và view. Thay đổi của hàm, thủ tục và trigger nằm trong Time Machine.";
+"A baseline holds tables and views only. Changes to functions, procedures and triggers are in Schema History." = "Schema chuẩn chỉ gồm bảng và view. Thay đổi của hàm, thủ tục và trigger nằm trong Lịch sử schema.";
 "Functions, procedures and triggers are not kept with it." = "Hàm, thủ tục và trigger không được lưu kèm.";
 "Functions, procedures and triggers that use it, as the server says: %@" = "Hàm, thủ tục và trigger có dùng tới, theo máy chủ: %@";
 "Functions, procedures and triggers whose text names it: %@" = "Hàm, thủ tục và trigger có nhắc tới trong nội dung: %@";

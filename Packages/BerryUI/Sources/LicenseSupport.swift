@@ -95,6 +95,12 @@ enum LicenseWording {
             : L("Editing needs cloud AI — on-device doesn't support it yet. Add a trial, license, or credit in License settings to edit this message.")
     }
 
+    static func askNeedsAccess(appStore: Bool = isAppStoreBuild) -> String {
+        appStore
+            ? L("The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start.")
+            : L("The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start.")
+    }
+
     static func deletionCancellableUntilPurge(_ date: String, appStore: Bool = isAppStoreBuild) -> String {
         appStore
             ? L("The account data will be deleted on \(date). Until then, the deletion can be cancelled from the BerryDB Account window with the account's email address.")

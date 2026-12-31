@@ -1800,7 +1800,7 @@ public struct WorkspaceView: View {
             Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
             Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
             if viewModel.canHaveHistory(object) {
-                Button(L("Show Changes in Time Machine")) {
+                Button(L("Show Changes in Schema History")) {
                     if object.kind.isRelational {
                         viewModel.openSchemaHistory(of: object)
                     } else {
