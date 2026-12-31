@@ -254,7 +254,7 @@
 "New chat" = "Hội thoại mới";
 "Use on-device model (Apple Intelligence)" = "Dùng mô hình trên máy (Apple Intelligence)";
 "Your session has expired or is not authorized (401)." = "Phiên đăng nhập đã hết hạn hoặc không có quyền (401).";
-"Your AI allowance is used up. Add AI credit to keep using AI." = "Đã dùng hết hạn mức AI. Hãy nạp thêm credit AI để dùng tiếp.";
+"Your AI allowance is used up. Add AI credit to keep using AI." = "Đã dùng hết hạn mức AI. Nạp thêm số dư AI để dùng tiếp.";
 "Editing message" = "Đang sửa tin nhắn";
 "Edit Message" = "Sửa tin nhắn";
 "Copy message" = "Sao chép tin nhắn";
@@ -359,7 +359,7 @@
 "No subscription was found for that email or device yet." = "Chưa tìm thấy gói đăng ký cho email hoặc thiết bị này.";
 "Active" = "Đang hoạt động";
 "Free with Apple Intelligence — runs entirely on this Mac, no payment needed." = "Miễn phí với Apple Intelligence — chạy hoàn toàn trên máy Mac này, không cần thanh toán.";
-"Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI." = "Đã hết thời gian dùng thử. Nạp credit AI bên dưới hoặc kích hoạt mã giấy phép để tiếp tục dùng AI.";
+"Your free trial has ended. Add AI credit below, or activate a license key, to keep using AI." = "Đã hết thời gian dùng thử. Nạp số dư AI bên dưới hoặc kích hoạt mã giấy phép để tiếp tục dùng AI.";
 "Total budget used" = "Tổng ngân sách đã dùng";
 "Enjoying BerryDB? Support the project." = "Thích BerryDB? Hãy ủng hộ dự án.";
 "Donate" = "Ủng hộ";
@@ -786,14 +786,14 @@
 "AI Assistant" = "Trợ lý AI";
 "Connect to a database to use the AI assistant." = "Kết nối tới một cơ sở dữ liệu để dùng trợ lý AI.";
 "AI needs a trial or license" = "AI cần dùng thử hoặc license";
-"Start a free trial to use the AI assistant. After it, the assistant uses pay-as-you-go AI credit." = "Bắt đầu dùng thử miễn phí để dùng trợ lý AI. Sau đó trợ lý dùng credit AI, dùng đến đâu trả đến đó.";
+"Start a free trial to use the AI assistant. After that, the assistant uses pay-as-you-go AI credit." = "Bắt đầu dùng thử miễn phí để dùng trợ lý AI. Sau đó trợ lý dùng số dư AI, trả theo mức dùng.";
 "Get started" = "Bắt đầu";
 "AI is off for this connection" = "AI đang tắt cho kết nối này";
 "This connection is labelled production, so AI is off by default." = "Kết nối này gắn nhãn production nên AI mặc định tắt.";
 "Turn AI on…" = "Bật AI…";
 "Turn AI off for this connection" = "Tắt AI cho kết nối này";
 "Before you start" = "Trước khi bắt đầu";
-"With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which this Mac uses only after you sign in." = "Với mô hình chạy trên máy, câu trả lời được tạo ngay trên máy Mac này và không có gì được gửi đi. Phần dưới đây nói về dịch vụ AI của BerryDB, chỉ được dùng sau khi đăng nhập.";
+"With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which is not in use on this Mac." = "Với mô hình chạy trên máy, câu trả lời được tạo ngay trên máy Mac này và không có gì được gửi đi. Phần dưới đây nói về dịch vụ AI của BerryDB, hiện không dùng trên máy Mac này.";
 "The assistant sends your questions, the conversation so far, the database type and version and what it reads to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer." = "Trợ lý gửi câu hỏi của bạn, nội dung trò chuyện trước đó, loại và phiên bản cơ sở dữ liệu và những gì nó đọc tới dịch vụ AI của BerryDB; dịch vụ này chuyển từng yêu cầu tới các nhà cung cấp mô hình AI bên thứ ba, như Anthropic, DeepSeek và OpenRouter, để tạo câu trả lời.";
 "It reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server's counts for tables and indexes, such as rows and scans." = "Trợ lý đọc schema: tên bảng, view và cột, kiểu dữ liệu kèm các giá trị của ENUM, giá trị mặc định, cột được tính (generated column), khóa, index, điều kiện CHECK, phân vùng (partition), sequence, chính sách bảo mật theo dòng (row security policy) kèm tên role trong đó, chú thích (comment), câu SQL của view, rule và trigger, và số đếm của máy chủ về bảng và index, như số dòng và số lần quét.";
 "It reads what your open tabs show: the SQL in your open editor tabs and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, the column names in those files and the table they go to, and database users and their rights. Of the server's activity it reads each session: its number, user, database, state and progress, how long it has run, what it waits for, which sessions block it, and its statement without the values." = "Trợ lý đọc nội dung các tab đang mở: SQL trong các tab soạn thảo và các truy vấn khác, bộ lọc, lỗi, kế hoạch truy vấn, tên cột và số dòng, sơ đồ kèm tiêu đề và ghi chú, thiết kế bảng, lịch sử schema, kết quả phân tích, truy vấn đã lưu, tên của artifact, bản sao lưu và file cần nhập, tên cột trong các file đó và bảng nhận dữ liệu, người dùng cơ sở dữ liệu và quyền của họ. Về hoạt động của máy chủ, trợ lý đọc từng phiên: số phiên, người dùng, cơ sở dữ liệu, trạng thái và tiến độ, đã chạy bao lâu, đang chờ gì, phiên nào đang chặn, và câu lệnh không kèm giá trị.";
@@ -1431,8 +1431,6 @@
 "Library" = "Thư viện";
 "Intelligence" = "Phân tích";
 "More" = "Thêm";
-
-/* Tier Intelligence gating (Q15) */
 
 /* TLS mode caption (security hardening) */
 "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production." = "Đã mã hóa nhưng không kiểm tra chứng chỉ máy chủ. Dùng “Xác minh chứng chỉ” cho production.";
@@ -4404,7 +4402,7 @@
 "%lld of %lld entries fit into one question." = "Một câu hỏi chứa được %lld trên %lld mục.";
 "Connect to a database first." = "Hãy kết nối tới một cơ sở dữ liệu trước.";
 "The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start." = "Trợ lý cần bản dùng thử, giấy phép hoặc Apple Intelligence. Bảng trợ lý hướng dẫn cách bắt đầu.";
-"The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start." = "Trợ lý cần bản dùng thử miễn phí, credit AI hoặc Apple Intelligence. Bảng trợ lý hướng dẫn cách bắt đầu.";
+"The assistant needs a free trial, AI credit or Apple Intelligence. Its panel shows how to start." = "Trợ lý cần bản dùng thử miễn phí, số dư AI hoặc Apple Intelligence. Bảng trợ lý hướng dẫn cách bắt đầu.";
 "The assistant is off for this connection, so nothing about it is sent. You can turn it on in its panel." = "Trợ lý đang tắt cho kết nối này nên không có gì được gửi đi. Có thể bật trong bảng trợ lý.";
 "The assistant asks for your consent once for each connection. Its panel says what is sent and turns it on." = "Trợ lý cần được đồng ý một lần cho mỗi kết nối. Bảng trợ lý cho biết nội dung được gửi và bật trợ lý.";
 "What depends on it is still being read." = "Đang đọc những gì phụ thuộc vào mục này.";

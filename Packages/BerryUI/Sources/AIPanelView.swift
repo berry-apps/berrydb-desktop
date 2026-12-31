@@ -176,7 +176,7 @@ struct AIPanelView: View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.tint)
             Text(LicenseWording.aiGateTitle()).font(.headline)
-            Text(L("Start a free trial to use the AI assistant. After it, the assistant uses pay-as-you-go AI credit."))
+            Text(L("Start a free trial to use the AI assistant. After that, the assistant uses pay-as-you-go AI credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button(L("Get started"), action: onUpgrade).buttonStyle(.borderedProminent)
         }
@@ -224,7 +224,7 @@ struct AIPanelView: View {
         "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
     ]
     /// Shown above them on a Mac whose access is that of the on-device model.
-    static let onDeviceConsent = "With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which this Mac uses only after you sign in."
+    static let onDeviceConsent = "With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which is not in use on this Mac."
     static let consentMessage = consentParagraphs.joined(separator: "\n\n")
 
     private var consentText: some View {

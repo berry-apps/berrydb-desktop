@@ -122,6 +122,25 @@ struct AIPanelControllerAccountSourcesTests {
         #expect(log.backendURLs == [Self.backendURL])
     }
 
+    /// Signed out while the server answers: the usage is of an account that
+    /// this Mac has left.
+    @Test func theBalanceOfAnAccountThatWasLeftIsNotShown() async throws {
+        let controller = try makeController()
+        controller.apiToken = { "test-token" }
+        controller.fetchBalance = recordingFetcher(FetchLog())
+        await controller.refreshBalance(force: true)
+        controller.forgetBalance()
+        #expect(controller.balance == nil)
+
+        let balance = Self.balance
+        controller.fetchBalance = { [weak controller] _, _ in
+            await MainActor.run { controller?.apiToken = { nil } }
+            return balance
+        }
+        await controller.refreshBalance()
+        #expect(controller.balance == nil)
+    }
+
     /// `bind` refreshes the balance as soon as the panel is usable, through
     /// the same sources.
     @Test func bindFetchesTheBalanceThroughTheSources() async throws {

@@ -266,6 +266,7 @@ public struct WorkspaceView: View {
             // Rebuild after activation so the AI session picks up the new token,
             // but never disrupt a conversation that is already running.
             if !aiController.isBuilt { bindAI() }
+            if case .none = license.status { aiController.forgetBalance() }
             syncIntelligenceEntitlement()
         }
         .task {
@@ -422,7 +423,7 @@ public struct WorkspaceView: View {
     private var windowWithSheets: some View {
         window
         .sheet(isPresented: $showLicense) {
-            LicenseView(license: license, initialBalance: aiController.balance)
+            LicenseView(license: license, initialBalance: license.canSignOut ? aiController.balance : nil)
         }
         .sheet(isPresented: $showAbout) {
             AboutSheetView(checkForUpdates: checkForUpdates)

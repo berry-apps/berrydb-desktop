@@ -63,7 +63,7 @@ struct LicenseView: View {
     /// still be refused AI and shown no paid balance.
     private var showsActivateSection: Bool {
         if needsSignIn { return true }
-        return (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace
+        return !license.status.isEntitled || isTrialOrGrace
     }
 
     private var needsSignIn: Bool {
@@ -180,7 +180,7 @@ struct LicenseView: View {
         guard let fetched = await AIPanelController.Balance.fetch(
             token: token, backendURL: backendURL,
             onAccountState: { [license] pending in await license.noteAccountState(pending, answeredFor: token) }
-        ) else { return }
+        ), LicenseManager.apiToken() != nil else { return }
         balance = fetched
     }
 

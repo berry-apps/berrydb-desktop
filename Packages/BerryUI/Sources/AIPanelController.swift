@@ -2404,6 +2404,12 @@ public final class AIPanelController {
         await AISession.waitForTurnSaves()
     }
 
+    /// After a sign-out: the usage is that of an account this Mac has left.
+    func forgetBalance() {
+        balance = nil
+        lastQuotaRefreshAttempt = nil
+    }
+
     /// `force` bypasses the throttle: at bind, after a completed turn, and
     /// when the shown "exhausted" state is known to be stale.
     ///
@@ -2419,7 +2425,7 @@ public final class AIPanelController {
             return
         }
         guard let backendURL, let token = apiToken() else { return }
-        guard let fetched = await fetchBalance(token, backendURL), !Task.isCancelled else { return }
+        guard let fetched = await fetchBalance(token, backendURL), !Task.isCancelled, apiToken() != nil else { return }
         balance = fetched
         lastQuotaRefreshAttempt = Date()
     }
