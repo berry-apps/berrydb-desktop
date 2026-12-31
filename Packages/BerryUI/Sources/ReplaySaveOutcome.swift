@@ -98,7 +98,7 @@ struct ReplaySaveFeedback: Equatable {
 
     private static func message(for reason: ReplayNotSavedReason) -> String {
         switch reason {
-        case .featureUnavailable: L("Not saved: this license does not include Intelligence.")
+        case .featureUnavailable: L("Not saved: Intelligence is not available.")
         case .noProfile: L("Not saved: Replay needs a saved connection.")
         case .noStore: L("Not saved: BerryDB could not open its data store.")
         case .snapshotResult: L("Not saved: this result was not run in this tab.")

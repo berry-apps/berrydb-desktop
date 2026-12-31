@@ -155,6 +155,7 @@ on:
       - "scripts/check-minos.sh"
       - "scripts/test-check-minos.sh"
       - "scripts/make_app.sh"
+      - "deploy/info-plist/**"
       - "scripts/check-app-store-bundle.sh"
       - "scripts/test-check-app-store-bundle.sh"
       - "deploy/sign.sh"

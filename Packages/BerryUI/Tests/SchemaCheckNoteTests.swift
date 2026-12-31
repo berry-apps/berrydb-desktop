@@ -322,7 +322,7 @@ struct SchemaCheckNoteTests {
             "the connection to the database was lost or could not be opened", "this account may not read the schema of the database",
             "reading the schema took too long",
             "the check was stopped", "the result could not be saved", "the database did not answer a read of its schema",
-            "the last check did not finish", "Show these changes in Time Machine",
+            "the last check did not finish", "Show these changes in Schema History",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "\(language).lproj has no entry for \(key)")

@@ -33,7 +33,7 @@ extension WorkspaceViewModel {
         switch assistant.availability {
         case .ready: break
         case .noConnection: return .notNow(L("Connect to a database first."))
-        case .unlicensed: return .off(L("The assistant needs a trial, a license or Apple Intelligence. Its panel shows how to start."))
+        case .unlicensed: return .off(LicenseWording.askNeedsAccess())
         case .disabledForConnection:
             return .off(L("The assistant is off for this connection, so nothing about it is sent. You can turn it on in its panel."))
         case .needsConsent:

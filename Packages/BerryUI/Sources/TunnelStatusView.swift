@@ -200,7 +200,7 @@ extension View {
     }
 }
 
-/// The small mark in the header that says how the SSH connection is doing. A
+/// The small mark in the toolbar that says how the SSH connection is doing. A
 /// click shows what protects it.
 struct TunnelMark: View {
     let state: TunnelWatch.State
@@ -238,10 +238,8 @@ struct TunnelMark: View {
             } icon: {
                 Image(systemName: state == .connected ? "lock.fill" : "lock.slash")
             }
-            .font(.caption)
             .foregroundStyle(state == .connected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
         }
-        .buttonStyle(.plain)
         .help(text)
         .accessibilityLabel(text)
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {

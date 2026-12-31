@@ -72,7 +72,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .backup: L("Backup")
         case .insights: L("Database Insights")
         case .graphExplorer: L("Graph Explorer")
-        case .timeline: L("Time Machine")
+        case .timeline: L("Schema History")
         case .compareSchemas: L("Compare Schemas")
         case .users: L("Users")
         }
@@ -5684,7 +5684,7 @@ public final class WorkspaceViewModel {
     /// Tools are singletons — one History tab, one Processes tab, etc.
     public func openTool(_ kind: WorkspaceToolKind) {
         let tabID = "tool:\(kind.rawValue)"
-        // Opened by its own button, Time Machine starts at the newest
+        // Opened by its own button, Schema History starts at the newest
         // change, not where the line above the object list last sent it.
         if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {

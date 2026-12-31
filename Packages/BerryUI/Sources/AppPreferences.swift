@@ -9,6 +9,8 @@ enum AppPreference {
     /// Nothing is stored until somebody chooses, and each view then has the
     /// default that suits it: names in table and diagram tabs, else icons.
     static let showsButtonLabels = "berry.showButtonLabels"
+    /// The ids of the buttons, divided by commas. See `ToolbarButtons`.
+    static let toolbarButtons = "berry.toolbar.buttons"
     static let warnsBeforeDeletingData = "berry.warnDataDeletion"
     static let rowLimit = "berry.query.rowLimit"
     static let explanationLevel = "berry.ai.detailLevel"

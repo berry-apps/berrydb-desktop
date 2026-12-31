@@ -63,7 +63,7 @@ struct LicenseView: View {
     /// still be refused AI and shown no paid balance.
     private var showsActivateSection: Bool {
         if needsSignIn { return true }
-        return (!license.status.isEntitled && !isAppleIntelligenceActive) || isTrialOrGrace
+        return !license.status.isEntitled || isTrialOrGrace
     }
 
     private var needsSignIn: Bool {
@@ -180,7 +180,7 @@ struct LicenseView: View {
         guard let fetched = await AIPanelController.Balance.fetch(
             token: token, backendURL: backendURL,
             onAccountState: { [license] pending in await license.noteAccountState(pending, answeredFor: token) }
-        ) else { return }
+        ), LicenseManager.apiToken() != nil else { return }
         balance = fetched
     }
 
@@ -332,14 +332,13 @@ struct LicenseView: View {
             // for the cloud trial the sign-in starts: a Mac that has it
             // still needs a way to reach cloud AI, so this offers the free
             // local option alongside it rather than hiding it.
-            if case .none = license.status, AppleFoundationProvider.isAvailable() {
+            if case .none = license.status, AppleFoundationProvider.isAvailable(), !isAppleIntelligenceActive {
                 HStack {
                     Button {
-                        AppleIntelligenceAccess.grant(email: trimmedSignInEmail)
+                        AppleIntelligenceAccess.grant()
                     } label: {
                         Label(L("Use Free On-Device Instead"), systemImage: "apple.intelligence")
                     }
-                    .disabled(!trimmedSignInEmail.contains("@"))
                     Text(L("This Mac supports Apple Intelligence — skip the trial and run AI on-device for free."))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -674,6 +673,7 @@ struct LicenseView: View {
 
     private func signOut() {
         license.clear()
+        balance = nil
         AppleIntelligenceAccess.revoke()
     }
 

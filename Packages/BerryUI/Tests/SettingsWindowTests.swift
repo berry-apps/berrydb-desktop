@@ -106,7 +106,7 @@ struct SettingsWindowTests {
         let store = KnownHostsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)"))
         let panes: [AnyView] = [
-            AnyView(general(language())), AnyView(EditorSettingsView()), AnyView(QuerySettingsView()),
+            AnyView(general(language())), AnyView(ToolbarSettingsView()), AnyView(EditorSettingsView()), AnyView(QuerySettingsView()),
             AnyView(AssistantSettingsView(isOnDeviceModelAvailable: true)), AnyView(ShortcutSettingsView()),
             AnyView(SSHServersSettingsView(store: store, defaults: defaults)),
         ]
@@ -139,6 +139,7 @@ struct SettingsWindowTests {
         let size = CGSize(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
         let panes: [(String, AnyView)] = [
             ("general", AnyView(general(language(running: "vi")))), ("queries", AnyView(QuerySettingsView())),
+            ("toolbar", AnyView(ToolbarSettingsView())),
             ("assistant", AnyView(AssistantSettingsView(isOnDeviceModelAvailable: true))), ("shortcuts", AnyView(ShortcutSettingsView())),
         ]
         for (name, pane) in panes {

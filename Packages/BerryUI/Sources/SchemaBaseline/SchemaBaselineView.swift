@@ -287,16 +287,18 @@ struct SchemaBaselineBadge: View {
         let text = SchemaBaselineText.badge(check)
         let counted = check?.counted ?? 0
         Button(action: open) {
-            HStack(spacing: 2) {
-                if check == nil || check?.problem != nil { Image(systemName: "exclamationmark.triangle.fill") }
-                if counted > 0 { Text(verbatim: "\(counted)").monospacedDigit() }
+            // The overflow menu of the toolbar shows the title.
+            Label {
+                Text(text)
+            } icon: {
+                if counted > 0, check?.problem == nil {
+                    Image(systemName: counted <= 50 ? "\(counted).circle.fill" : "ellipsis.circle.fill")
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
             }
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(.quaternary, in: Capsule())
+            .labelStyle(.iconOnly)
         }
-        .buttonStyle(.plain)
         .help(text)
         .accessibilityLabel(text)
         .accessibilityHint(L("Opens the comparison with the baseline"))

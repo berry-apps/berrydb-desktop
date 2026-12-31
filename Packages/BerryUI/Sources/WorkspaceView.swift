@@ -102,8 +102,13 @@ public struct WorkspaceView: View {
     @State private var showSaveSQL = false
     @State private var saveSQLName = ""
     /// Label mode for the icon action buttons: show titles next to
-    /// the icons in the header and exec clusters.
+    /// the icons in the toolbar and exec clusters.
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
+    @AppStorage(AppPreference.toolbarButtons) private var toolbarButtons: String?
+    /// Read for the keys in the tooltips.
+    @AppStorage(ShortcutStore.revisionKey) private var shortcutsRev = 0
+    /// Icons alone let more buttons stay in a narrow window than names do.
+    @State private var toolbarHasRoomForNames = false
     /// Opens detached-tab windows.
     @Environment(\.openWindow) private var openWindow
 
@@ -261,6 +266,7 @@ public struct WorkspaceView: View {
             // Rebuild after activation so the AI session picks up the new token,
             // but never disrupt a conversation that is already running.
             if !aiController.isBuilt { bindAI() }
+            if case .none = license.status { aiController.forgetBalance() }
             syncIntelligenceEntitlement()
         }
         .task {
@@ -314,10 +320,10 @@ public struct WorkspaceView: View {
                         Button {
                             connectionSheetTarget = .new
                         } label: {
-                            Image(systemName: "plus")
+                            // The overflow menu shows the title.
+                            Label(L("New Connection…"), systemImage: "plus").labelStyle(.iconOnly)
                         }
                         .help(L("New Connection…"))
-                        .accessibilityLabel(L("New Connection…"))
                     }
                 }
         } detail: {
@@ -326,7 +332,10 @@ public struct WorkspaceView: View {
     }
 
     private var detailWithAssistant: some View {
-        HStack(spacing: 0) {
+        // Without the sidebar the buttons of the window stand in the same row.
+        let widthForNames = showButtonLabels
+            ? ToolbarButtons(stored: toolbarButtons, menuActions).widthWithNames + (columnVisibility == .detailOnly ? 160 : 0) : .infinity
+        return HStack(spacing: 0) {
             if columnVisibility == .detailOnly {
                 collapsedSidebarRail
                 Divider()
@@ -366,6 +375,9 @@ public struct WorkspaceView: View {
         }
         .crashNotice(crashReports, in: { viewModel.window })
         .fitsColumnHeight()
+        // Before the width of the column, which does not reach the split view
+        // from inside of this.
+        .onGeometryChange(for: Bool.self) { $0.size.width >= widthForNames } action: { toolbarHasRoomForNames = $0 }
         // Without it the sidebar can be dragged over the tabs. Two panes,
         // or one and the assistant, need this much.
         .navigationSplitViewColumnWidth(min: 640, ideal: 990)
@@ -411,7 +423,7 @@ public struct WorkspaceView: View {
     private var windowWithSheets: some View {
         window
         .sheet(isPresented: $showLicense) {
-            LicenseView(license: license, initialBalance: aiController.balance)
+            LicenseView(license: license, initialBalance: license.canSignOut ? aiController.balance : nil)
         }
         .sheet(isPresented: $showAbout) {
             AboutSheetView(checkForUpdates: checkForUpdates)
@@ -624,133 +636,128 @@ public struct WorkspaceView: View {
 
     // MARK: - Toolbar
 
-    // The title bar keeps only the three app-level actions (they never overflow);
-    // every workspace action lives in `actionHeaderBar` inside the content so
- // macOS can't collapse them into a ">>" overflow menu. The
-    // same actions also live in the menu bar, which carries the shortcuts.
+    /// The buttons a person chose, and between them what the connection has to
+    /// say. macOS moves what does not fit into its overflow menu, which shows
+    /// the titles of the labels.
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        let _ = shortcutsRev
+        let buttons = ToolbarButtons(stored: toolbarButtons, menuActions)
+        // Not of a person's choosing: they are warnings. First, since macOS
+        // takes the last ones into the overflow menu.
+        if hasMarks {
+            ToolbarItemGroup(placement: .navigation) {
+                connectionMark
+                baselineBadge
+            }
+        }
         ToolbarItemGroup(placement: .navigation) {
-            Button {
-                viewModel.newQueryTab()
-            } label: {
-                Image(systemName: "plus.square.on.square")
-            }
-            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .iconName(L("New SQL/Query Tab"))
-
-            Button {
-                viewModel.openTool(.history)
-            } label: {
-                Image(systemName: "clock.arrow.circlepath")
-            }
-            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .iconName(L("History"))
-
-            Button {
-                viewModel.openTool(.savedQueries)
-            } label: {
-                Image(systemName: "bookmark")
-            }
-            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .iconName(L("Saved Queries"))
-
-            if viewModel.session != nil {
-                Button {
-                    viewModel.openTool(.newTable)
-                } label: {
-                    Image(systemName: "tablecells.badge.ellipsis")
-                }
-                .iconName(L("New Table…"))
-                .startsWrite()
-            }
-
-            if viewModel.dataSourceSession != nil {
-                Button {
-                    showNewCollectionSheet = true
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                }
-                .iconName(L("New Collection…"))
-                .startsWrite()
-            }
+            ForEach(buttons.shown(in: .commands)) { toolbarButton($0, buttons) }
         }
-
+        #if compiler(>=6.2) // The SDK before that has no such type.
+        if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .navigation) }
+        #endif
+        ToolbarItemGroup(placement: .navigation) {
+            ForEach(buttons.shown(in: .groups)) { toolbarButton($0, buttons) }
+        }
         ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                showAIPanel.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    // A one-shot effect on toggle. The indefinite
-                    // `.pulse, isActive:` it replaces kept rendering frames
-                    // for as long as the panel stayed open: 17 to 29% of a
-                    // core in an otherwise idle app on macOS 27.2.
-                    Image(systemName: "sparkles")
-                        .symbolEffect(.bounce, value: showAIPanel)
-                    Text(L("AI"))
-                }
-                .font(.system(size: 11, weight: .semibold))
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(showAIPanel ? BerryTheme.accent : Color(nsColor: .controlColor))
-            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .iconName(showAIPanel ? L("Close AI Assistant") : L("AI Assistant"))
-            .accessibilityAddTraits(showAIPanel ? .isSelected : [])
-
-            // Insights / Graph Explorer / Time Machine / Backup: previously
-            // menu-bar-only entry points, added here in the AI icon cluster
-            // per request. Application-menu commands (WorkspaceCommands.swift)
-            // are untouched; these route through the same
-            // `viewModel.openTool(_:)` calls as the menu and `actionHeaderBar`.
-            if license.hasFeature(LicenseFeature.intelligence) {
-                Button {
-                    viewModel.openTool(.insights)
-                } label: {
-                    Image(systemName: "lightbulb")
-                }
-                .disabled(viewModel.session == nil)
-                .iconName(L("Insights"))
-
-                Button {
-                    viewModel.openTool(.graphExplorer)
-                } label: {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                }
-                .disabled(viewModel.session == nil)
-                .iconName(L("Graph Explorer"))
-
-                Button {
-                    viewModel.openTool(.timeline)
-                } label: {
-                    Image(systemName: "clock.arrow.2.circlepath")
-                }
-                .disabled(viewModel.session == nil)
-                .iconName(L("Time Machine"))
-            }
-            baselineBadge
-
-            Button {
-                viewModel.openTool(.backup)
-            } label: {
-                Image(systemName: "externaldrive")
-            }
-            .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .iconName(L("Backup"))
-
-            Button {
-                showLicense = true
-            } label: {
-                Label(
-                    isAppleIntelligenceLicenseActive ? L("Active") : license.status.shortLabel,
-                    systemImage: isAppleIntelligenceLicenseActive ? "apple.intelligence" : license.status.systemImage
-                )
-                .font(.system(size: 11, weight: .medium))
-                .labelStyle(.titleAndIcon)
-            }
+            ForEach(buttons.shown(in: .trailing)) { toolbarButton($0, buttons) }
         }
-
     }
 
+    /// Whether `connectionMark` or `baselineBadge` has something to show.
+    private var hasMarks: Bool {
+        viewModel.tunnelWatch != nil || viewModel.serverNotice != nil || viewModel.isBaselineUnreadable
+            || viewModel.pinnedSchema?.check.map(SchemaBaselineBadge.isShown) == true
+    }
+
+    @ViewBuilder
+    private var connectionMark: some View {
+        if let watch = viewModel.tunnelWatch {
+            TunnelMark(state: watch.state, servers: { watch.tunnel.algorithms }, certificates: { watch.tunnel.certificates })
+        } else if let notice = viewModel.serverNotice {
+            ServerMark(notice: notice) {
+                if let profile = viewModel.openProfile { connectionSheetTarget = .edit(profile, .tls) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func toolbarButton(_ button: ToolbarButton, _ buttons: ToolbarButtons) -> some View {
+        switch button {
+        case .group(let group, let sections):
+            Menu {
+                WorkspaceToolItems(sections: sections)
+                Divider()
+                CustomizeToolbarButton()
+            } label: {
+                Label(group.title, systemImage: group.systemImage)
+            }
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels && toolbarHasRoomForNames))
+            .iconName(group.title)
+        case .tool(let tool):
+            let help = toolbarHelp(tool, keys: buttons.keys(of: tool.id))
+            switch tool.id {
+            case "ai_assistant": assistantButton(tool, help)
+            case "license": licenseButton(tool, help)
+            default:
+                Button(action: tool.perform) { Label(tool.name, systemImage: tool.systemImage) }
+                    .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels && toolbarHasRoomForNames))
+                    .disabled(!tool.isEnabled)
+                    .help(help)
+                    .accessibilityLabel(tool.name)
+                    .accessibilityInputLabels([tool.name])
+            }
+        }
+    }
+
+    /// The name, the keys, and for what comes from the stored schema how
+    /// current that is.
+    private func toolbarHelp(_ tool: WorkspaceTool, keys: String?) -> String {
+        let name = keys.map { "\(tool.title) (\($0))" } ?? tool.title
+        if tool.startsWrite, viewModel.isReadOnlySession { return name + "\n" + ReadOnlyText.reason }
+        guard viewModel.session != nil else { return name }
+        let state = switch tool.id {
+        case "refresh_schema", "insights", "graph_explorer", "timeline": viewModel.schemaStatus.line
+        case "schema_baseline": viewModel.pinnedSchema?.check.map { SchemaBaselineText.badge($0) } ?? ""
+        default: ""
+        }
+        return state.isEmpty ? name : name + "\n" + state
+    }
+
+    private func assistantButton(_ tool: WorkspaceTool, _ help: String) -> some View {
+        Button(action: tool.perform) {
+            Label {
+                Text(L("AI"))
+            } icon: {
+                // A one-shot effect on toggle. The indefinite
+                // `.pulse, isActive:` it replaces kept rendering frames
+                // for as long as the panel stayed open: 17 to 29% of a
+                // core in an otherwise idle app on macOS 27.2.
+                Image(systemName: "sparkles").symbolEffect(.bounce, value: showAIPanel)
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(showAIPanel ? BerryTheme.accent : Color(nsColor: .controlColor))
+        .disabled(!tool.isEnabled)
+        .iconName(showAIPanel ? L("Close AI Assistant") : tool.name)
+        .help(help)
+        .accessibilityAddTraits(showAIPanel ? .isSelected : [])
+    }
+
+    private func licenseButton(_ tool: WorkspaceTool, _ help: String) -> some View {
+        Button(action: tool.perform) {
+            Label(
+                isAppleIntelligenceLicenseActive ? L("Active") : license.status.shortLabel,
+                systemImage: isAppleIntelligenceLicenseActive ? "apple.intelligence" : license.status.systemImage
+            )
+            .font(.system(size: 11, weight: .medium))
+            .labelStyle(.titleAndIcon)
+        }
+        .help(help)
+    }
 
     /// Everything the menu bar can trigger (WorkspaceCommands reads this via
     /// `.focusedSceneValue`). Rebuilt each render so the gating flags stay live.
@@ -874,6 +881,8 @@ public struct WorkspaceView: View {
             importLegacyData: importLegacyData
         )
         actions.annotations = viewModel.annotationCommands
+        actions.showArtifacts = { viewModel.openTool(.artifacts) }
+        if viewModel.dataSourceSession != nil { actions.newCollection = { showNewCollectionSheet = true } }
         return actions
     }
 
@@ -1800,7 +1809,7 @@ public struct WorkspaceView: View {
             Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
             Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
             if viewModel.canHaveHistory(object) {
-                Button(L("Show Changes in Time Machine")) {
+                Button(L("Show Changes in Schema History")) {
                     if object.kind.isRelational {
                         viewModel.openSchemaHistory(of: object)
                     } else {
@@ -2139,154 +2148,6 @@ public struct WorkspaceView: View {
                 }
             }
         }
-    }
-
-    /// Every workspace action as a direct, always-visible icon button
- /// macOS collapses an overcrowded window toolbar into a
-    /// ">>" overflow menu, so these live in the content instead — nothing is
- /// ever hidden behind an extra click. Icon-only with hover tooltips.
-    private var actionHeaderBar: some View {
-        HStack(spacing: 3) {
-            if let watch = viewModel.tunnelWatch {
-                TunnelMark(
-                    state: watch.state, servers: { watch.tunnel.algorithms }, certificates: { watch.tunnel.certificates }
-                )
-                .padding(.trailing, 4)
-            } else if let notice = viewModel.serverNotice {
-                ServerMark(notice: notice) {
-                    if let profile = viewModel.openProfile { connectionSheetTarget = .edit(profile, .tls) }
-                }
-                .padding(.trailing, 4)
-            }
-            WindowEnvironmentBadge(connectionName: viewModel.connectionTitle).padding(.trailing, 4)
-            headerButton(L("New SQL Tab"), "plus.square.on.square",
-                         // Enabled for any SQL or data-source session, mirroring
-                         // `canOpenQueryTab` in `menuActions` above so this header
-                         // button stays consistent with the menu-bar entry point.
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil) { viewModel.newQueryTab() }
-            headerButton(L("History"), "clock.arrow.circlepath",
-                         // SQL, Mongo, or Qdrant — mirrors `hasAnySession` in
-                         // `menuActions` above (history recording works for all three).
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                         isActive: isToolActive(.history)) { viewModel.openTool(.history) }
-            headerButton(L("Saved Queries"), "bookmark",
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                         isActive: isToolActive(.savedQueries)) { viewModel.openTool(.savedQueries) }
-            headerButton(L("Artifacts"), "shippingbox",
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                         isActive: isToolActive(.artifacts)) { viewModel.openTool(.artifacts) }
-
-            headerDivider
-
-            headerButton(L("New Table…"), "tablecells.badge.ellipsis",
-                         enabled: viewModel.session != nil,
-                         isActive: isToolActive(.newTable)) { viewModel.openTool(.newTable) }
-                .startsWrite()
-            headerButton(L("New Collection…"), "folder.badge.plus",
-                         enabled: viewModel.dataSourceSession != nil) { showNewCollectionSheet = true }
-                .startsWrite()
-            headerButton(L("Import CSV…"), "square.and.arrow.down",
-                         enabled: viewModel.canImportCSV,
-                         isActive: isToolActive(.importCSV)) { viewModel.openTool(.importCSV) }
-                .startsWrite()
- // Backup manager (feature/04) opens as a tab: a list of
-            // this connection's backups with New Backup / Restore. SQL → .sql dump;
-            // Mongo/Qdrant → bundle.
-            headerButton(L("Backup"), "externaldrive",
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                         isActive: isToolActive(.backup)) { viewModel.openTool(.backup) }
-            if viewModel.processListSupported {
-                headerButton(L("Processes"), "cpu",
-                             enabled: true,
-                             isActive: isToolActive(.processes)) { viewModel.openTool(.processes) }
-            }
-            if viewModel.statementListSupported {
-                headerButton(L("Costly Statements"), "stopwatch",
-                             enabled: viewModel.session != nil,
-                             isActive: isToolActive(.statements)) { viewModel.openTool(.statements) }
-            }
-            if viewModel.userManagementSupported || viewModel.userManagementInfoMessage != nil {
-                headerButton(L("Users"), "person.2",
-                             enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                             isActive: isToolActive(.users)) { viewModel.openTool(.users) }
-            }
-
-            headerDivider
-
-            if license.hasFeature(LicenseFeature.intelligence) {
-                headerButton(L("Insights"), "lightbulb",
-                             enabled: viewModel.session != nil,
-                             isActive: isToolActive(.insights)) { viewModel.openTool(.insights) }
-                headerButton(L("Graph Explorer"), "point.3.connected.trianglepath.dotted",
-                             enabled: viewModel.session != nil,
-                             isActive: isToolActive(.graphExplorer)) { viewModel.openTool(.graphExplorer) }
-                headerButton(L("Time Machine"), "clock.arrow.2.circlepath",
-                             enabled: viewModel.session != nil,
-                             isActive: isToolActive(.timeline)) { viewModel.openTool(.timeline) }
-            } else {
-                headerButton(L("Unlock Intelligence…"), "lock", enabled: true) { showLicense = true }
-            }
-            baselineBadge
-            headerButton(L("Disconnect"), "bolt.slash",
-                         enabled: isConnected, action: disconnect)
-
-            // AI Assistant button sits on its own at the far right — independent
-            // block separated by dividers so it's visually distinct from the
-            // action cluster on the left and the license label on the right.
-            Spacer(minLength: 8)
-
-            headerDivider
-
-            headerButton(L("AI Assistant"), "sparkles",
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
-                         isActive: showAIPanel) { showAIPanel.toggle() }
-
-            headerDivider
-            Button {
-                showLicense = true
-            } label: {
-                Label(
-                    isAppleIntelligenceLicenseActive ? L("Active") : license.status.shortLabel,
-                    systemImage: isAppleIntelligenceLicenseActive ? "apple.intelligence" : license.status.systemImage
-                )
-                .font(.system(size: 11, weight: .medium))
-                .labelStyle(.titleAndIcon)
-            }
-            .buttonStyle(.borderless)
-            .tint(isAppleIntelligenceLicenseActive ? .green : license.status.tint)
-            .help(LicenseWording.sheetButtonLabel())
-            .accessibilityLabel(LicenseWording.sheetButtonLabel())
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.bar)
-    }
-
-    private var headerDivider: some View {
-        Divider().frame(height: 16).padding(.horizontal, 2)
-    }
-
-    private func headerButton(
-        _ title: String,
-        _ systemImage: String,
-        enabled: Bool,
-        isActive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-        }
-        .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-        .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels, isActive: isActive))
-        .disabled(!enabled)
-        .iconName(title)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-
-    /// Whether `kind`'s tab is the focused group's active tab — the header
-    /// button that opened it stays highlighted while it's the one in view.
-    private func isToolActive(_ kind: WorkspaceToolKind) -> Bool {
-        viewModel.activeTabID == "tool:\(kind.rawValue)"
     }
 
  /// The split grid (VS Code-style): rows stack vertically, each row

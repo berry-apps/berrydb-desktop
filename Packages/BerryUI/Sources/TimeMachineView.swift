@@ -3,7 +3,7 @@ import BerryGraph
 import BerryStore
 import SwiftUI
 
-/// Time Machine, the schema history: the recorded changes of the stored schema on the left,
+/// The schema history: the recorded changes of the stored schema on the left,
 /// and what the selected one did on the right, grouped by table or view, with
 /// the old and the new value of everything that changed. Functions, procedures
 /// and triggers follow, each with its text line by line. Presentation only:
@@ -86,7 +86,7 @@ struct TimeMachineView: View {
         VStack(alignment: .leading, spacing: 0) {
             WrappingBar(spacing: BerryTheme.Space.sm) {
                 HStack {
-                    Text(L("Time Machine")).font(.headline).fixedSize()
+                    Text(L("Schema History")).font(.headline).fixedSize()
                     filter.padding(.leading, BerryTheme.Space.sm)
                 }
                 if let points { SchemaPointsMenu(model: points) }
@@ -338,7 +338,7 @@ struct TimeMachineView: View {
                             .help(L("Keeps the tables and views as they were after this change, to compare with them later"))
                     }
                     if isSample(mark, among: marks) {
-                        SchemaHistoryNote(L("Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again."))
+                        SchemaHistoryNote(L("Sample data: this change came with the sample database, to show what Schema History records. Its details age out like those of any change; Reset Sample… records them again."))
                     }
                     if detail.isFirstRecord {
                         // What the first check found was there before it,

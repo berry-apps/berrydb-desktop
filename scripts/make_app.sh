@@ -433,6 +433,10 @@ fi
 # public type exists for them, so they are declared under the app's own
 # identifiers as imported types, and with LSHandlerRank None so the Finder
 # never offers BerryDB to open one.
+#
+# macOS shows NSLocalNetworkUsageDescription when the app first connects to a
+# server on the local network; the translations are in deploy/info-plist.
+cp -R deploy/info-plist/en.lproj deploy/info-plist/vi.lproj "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -454,6 +458,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>BerryDB connects to the database servers you add, including those on your local network.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

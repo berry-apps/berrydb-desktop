@@ -37,35 +37,25 @@ public enum CommandPaletteEntries {
  /// wider action set is a documented v2.
     @MainActor
     public static func build(from actions: WorkspaceMenuActions) -> [CommandPaletteEntry] {
+        let tools = Dictionary(
+            (WorkspaceTools.general(actions) + WorkspaceToolGroup.allCases.flatMap { WorkspaceTools.sections(of: $0, actions).joined() }).map { ($0.id, $0) }
+        ) { first, _ in first }
+        // Named and enabled as in the menus.
+        func entry(_ id: String, _ subtitle: String) -> CommandPaletteEntry {
+            guard let tool = tools[id] else { preconditionFailure("no command \(id)") }
+            return CommandPaletteEntry(title: tool.title, subtitle: subtitle, isEnabled: tool.isEnabled, action: id, perform: tool.perform)
+        }
         let first: [CommandPaletteEntry] = [
-            CommandPaletteEntry(
-                title: L("New SQL Tab"), subtitle: L("Open a new query editor"),
-                isEnabled: actions.canOpenQueryTab, action: "new_sql_tab", perform: actions.newSQLTab
-            ),
+            entry("new_sql_tab", L("Open a new query editor")),
             CommandPaletteEntry(
                 title: L("New DynamoDB Query"), subtitle: L("Query, scan or write items without PartiQL"),
                 isEnabled: actions.newItemQuery != nil, action: "new_dynamodb_query", perform: actions.newItemQuery ?? {}
             ),
-            CommandPaletteEntry(
-                title: L("Go to Table…"), subtitle: L("Jump to a table or collection"),
-                isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
-            ),
-            CommandPaletteEntry(
-                title: L("Open Another Database…"), subtitle: L("The databases of the server, each in a window of its own"),
-                isEnabled: actions.openDatabaseList != nil, action: "open_another_database", perform: actions.openDatabaseList ?? {}
-            ),
-            CommandPaletteEntry(
-                title: L("Open Diagram"), subtitle: L("Of the open or selected table, or of the whole schema"),
-                isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
-            ),
-            CommandPaletteEntry(
-                title: L("Quick Info"), subtitle: L("The main facts about the open or selected object"),
-                isEnabled: actions.quickInfo != nil, action: "quick_info", perform: actions.quickInfo ?? {}
-            ),
-            CommandPaletteEntry(
-                title: L("Show DDL"), subtitle: L("The definition of the open or selected object"),
-                isEnabled: actions.showDDL != nil, action: "show_ddl", perform: actions.showDDL ?? {}
-            ),
+            entry("go_to_table", L("Jump to a table or collection")),
+            entry("open_another_database", L("The databases of the server, each in a window of its own")),
+            entry("open_diagram", L("Of the open or selected table, or of the whole schema")),
+            entry("quick_info", L("The main facts about the open or selected object")),
+            entry("show_ddl", L("The definition of the open or selected object")),
             CommandPaletteEntry(
                 title: L("Visualize Result"), subtitle: L("A chart of the result in front"),
                 isEnabled: actions.visualizeResult != nil, action: "visualize_result", perform: actions.visualizeResult ?? {}
@@ -78,42 +68,16 @@ public enum CommandPaletteEntries {
                 title: L("Go to Line…"), subtitle: L("Move to a line in the SQL editor"),
                 isEnabled: actions.focusedTabIsEditor, action: "go_to_line", perform: actions.goToLine
             ),
-            CommandPaletteEntry(
-                title: L("New Table…"), subtitle: L("Create a table"),
-                isEnabled: actions.hasSession && actions.canWrite, action: "new_table", perform: actions.newTable
-            ),
-            CommandPaletteEntry(
-                title: L("Refresh Schema"), subtitle: L("Re-read tables, views, and indexes"),
-                isEnabled: actions.hasSession, action: "refresh_schema", perform: actions.refreshSchema
-            ),
-            CommandPaletteEntry(
-                title: L("History"), subtitle: L("Recently run queries"),
-                isEnabled: actions.hasAnySession, action: "history", perform: actions.showHistory
-            ),
-            CommandPaletteEntry(
-                title: L("Saved Queries"), subtitle: L("Open a saved query"),
-                isEnabled: actions.hasAnySession, action: "saved_queries", perform: actions.showSavedQueries
-            ),
-            CommandPaletteEntry(
-                title: L("Costly Statements"), subtitle: L("What the server's statements cost"),
-                isEnabled: actions.showStatements != nil, action: "costly_statements", perform: actions.showStatements ?? {}
-            ),
-            CommandPaletteEntry(
-                title: L("Insights"), subtitle: L("Findings about the schema, its statistics and recent queries"),
-                isEnabled: actions.hasIntelligence, action: "insights", perform: actions.showInsights
-            ),
-            CommandPaletteEntry(
-                title: L("Graph Explorer"), subtitle: L("Table dependencies and blast radius"),
-                isEnabled: actions.hasIntelligence, action: "graph_explorer", perform: actions.showGraphExplorer
-            ),
-            CommandPaletteEntry(
-                title: L("Time Machine"), subtitle: L("Schema change history"),
-                isEnabled: actions.hasIntelligence, action: "timeline", perform: actions.showTimeline
-            ),
-            CommandPaletteEntry(
-                title: L("Compare Schemas…"), subtitle: L("What differs between two databases"),
-                isEnabled: actions.hasSession, action: "compare_schemas", perform: actions.compareSchemas
-            ),
+            entry("new_table", L("Create a table")),
+            entry("refresh_schema", L("Re-read tables, views, and indexes")),
+            entry("history", L("Recently run queries")),
+            entry("saved_queries", L("Open a saved query")),
+            entry("artifacts", L("What the assistant saved")),
+            entry("costly_statements", L("What the server's statements cost")),
+            entry("insights", L("Findings about the schema, its statistics and recent queries")),
+            entry("graph_explorer", L("Table dependencies and blast radius")),
+            entry("timeline", L("Schema change history")),
+            entry("compare_schemas", L("What differs between two databases")),
         ]
         let screens = WorkspaceScreens.all.map { screen in
             CommandPaletteEntry(
@@ -122,18 +86,9 @@ public enum CommandPaletteEntries {
             )
         }
         let last: [CommandPaletteEntry] = [
-            CommandPaletteEntry(
-                title: L("Import CSV…"), subtitle: L("Load a CSV file into a table"),
-                isEnabled: actions.canImport, action: "import_csv", perform: actions.importCSV
-            ),
-            CommandPaletteEntry(
-                title: L("Backup…"), subtitle: L("Export a backup of this connection"),
-                isEnabled: actions.hasAnySession, action: "backup", perform: actions.backup
-            ),
-            CommandPaletteEntry(
-                title: L("AI Assistant"), subtitle: L("Ask about this schema"),
-                isEnabled: actions.hasSession, action: "ai_assistant", perform: actions.toggleAI
-            ),
+            entry("import_csv", L("Load a CSV file into a table")),
+            entry("backup", L("Export a backup of this connection")),
+            entry("ai_assistant", L("Ask about this schema")),
             CommandPaletteEntry(
                 title: L("Ask About This Screen…"), subtitle: L("Of a plan, the insights, the graph, the schema history or the server activity"),
                 isEnabled: actions.askAboutScreen != nil, action: "ask_about_screen", perform: actions.askAboutScreen ?? {}
@@ -142,10 +97,7 @@ public enum CommandPaletteEntries {
                 title: L("New Connection…"), subtitle: L("Connect to a database"),
                 isEnabled: true, action: "new_connection", perform: actions.newConnection
             ),
-            CommandPaletteEntry(
-                title: L("Disconnect"), subtitle: L("Close the current connection"),
-                isEnabled: actions.disconnect != nil, action: "disconnect", perform: actions.disconnect ?? {}
-            ),
+            entry("disconnect", L("Close the current connection")),
         ]
         return first + screens + last
     }

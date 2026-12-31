@@ -385,8 +385,9 @@ struct GridUndoTests {
                 _ = try type("typed", in: table, row: 0, column: 1)
                 grid.sort(by: "id", ascending: false, session: fixture.session)
                 await grid.buffer.waitUntilFinished()
-                try await untilShown { grid.editError != nil }
-                #expect(table.numberOfRows == 3 && grid.pendingCount == 0)
+                // The error can be there before the table has all rows again.
+                try await untilShown { table.numberOfRows == 3 && grid.editError != nil }
+                #expect(grid.pendingCount == 0)
                 #expect(table.lastColumn == 1)
             }
         }

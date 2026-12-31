@@ -107,27 +107,25 @@ public struct StoredShortcut: Codable, Equatable, Sendable {
     }
 }
 
-/// Persisted shortcut overrides. `berry.shortcutsRev` bumps on every change so
-/// the menu (`WorkspaceCommands`) rebuilds with the new combos.
+/// Persisted shortcut overrides. The number under `revisionKey` changes with
+/// each of them, so what reads that shows the new combos.
 @MainActor
 public final class ShortcutStore {
     public static let shared = ShortcutStore()
     private let defaults = UserDefaults.standard
     private let storageKey = "berry.shortcuts"
 
-    private init() {}
+    static let revisionKey = "berry.shortcutsRev"
 
     private var overrides: [String: StoredShortcut] {
-        get {
-            guard let data = defaults.data(forKey: storageKey),
-                  let decoded = try? JSONDecoder().decode([String: StoredShortcut].self, from: data)
-            else { return [:] }
-            return decoded
+        didSet {
+            defaults.set(try? JSONEncoder().encode(overrides), forKey: storageKey)
+            defaults.set(defaults.integer(forKey: Self.revisionKey) + 1, forKey: Self.revisionKey)
         }
-        set {
-            defaults.set(try? JSONEncoder().encode(newValue), forKey: storageKey)
-            defaults.set(defaults.integer(forKey: "berry.shortcutsRev") + 1, forKey: "berry.shortcutsRev")
-        }
+    }
+
+    private init() {
+        overrides = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode([String: StoredShortcut].self, from: $0) } ?? [:]
     }
 
     public func shortcut(for action: ShortcutAction) -> StoredShortcut {
@@ -153,15 +151,11 @@ public final class ShortcutStore {
     }
 
     public func set(_ shortcut: StoredShortcut, for action: ShortcutAction) {
-        var current = overrides
-        current[action.rawValue] = shortcut
-        overrides = current
+        overrides[action.rawValue] = shortcut
     }
 
     public func reset(_ action: ShortcutAction) {
-        var current = overrides
-        current[action.rawValue] = nil
-        overrides = current
+        overrides[action.rawValue] = nil
     }
 
     public func resetAll() {
@@ -172,7 +166,7 @@ public final class ShortcutStore {
 /// The Settings pane (⌘) for remapping shortcuts: click a combo to
 /// record the next keystroke; Esc cancels; the arrow restores the default.
 public struct ShortcutSettingsView: View {
-    @AppStorage("berry.shortcutsRev") private var revision = 0
+    @AppStorage(ShortcutStore.revisionKey) private var revision = 0
     @State private var recordingAction: ShortcutAction?
     @State private var monitor: Any?
 

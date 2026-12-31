@@ -74,7 +74,7 @@ const TOUR_DATA = [
     summary: 'The objects of the schema on the left, its recorded changes beside the dependencies of a table, and the SQL editor with its result below.',
     pins: [
       { x: '6%', y: '26%', title: 'Objects', desc: 'The tables, views and functions of the open database, with a filter.' },
-      { x: '21%', y: '24%', title: 'Time Machine', desc: 'Each change of the schema that BerryDB found, with the tables, columns and foreign keys it touched.' },
+      { x: '21%', y: '24%', title: 'Schema History', desc: 'Each change of the schema that BerryDB found, with the tables, columns and foreign keys it touched.' },
       { x: '62%', y: '34%', title: 'Graph Explorer', desc: 'What a table depends on, what depends on it, and its constraints.' },
       { x: '31%', y: '62%', title: 'SQL Editor', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
       { x: '44%', y: '78%', title: 'Results', desc: 'The rows of the statement, with export and charts in the same bar.' }

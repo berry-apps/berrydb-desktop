@@ -44,21 +44,30 @@ struct AppleIntelligenceAccessTests {
     @Test func startsUngranted() {
         withCleanGrant {
             #expect(AppleIntelligenceAccess.isGranted == false)
-            #expect(AppleIntelligenceAccess.grantedEmail == nil)
         }
     }
 
-    @Test func grantingRecordsTheEmailLocally() {
+    @Test func grantingNeedsNoAddress() {
         withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             #expect(AppleIntelligenceAccess.isGranted)
-            #expect(AppleIntelligenceAccess.grantedEmail == "dev@example.com")
+            #expect(UserDefaults.standard.string(forKey: AppleIntelligenceAccess.addressKey) == nil)
+        }
+    }
+
+    @Test func anAddressKeptByAnEarlierVersionStillGrants() {
+        withCleanGrant {
+            UserDefaults.standard.set("dev@example.com", forKey: AppleIntelligenceAccess.addressKey)
+            #expect(AppleIntelligenceAccess.isGranted)
+            AppleIntelligenceAccess.revoke()
+            #expect(!AppleIntelligenceAccess.isGranted)
+            #expect(UserDefaults.standard.string(forKey: AppleIntelligenceAccess.addressKey) == nil)
         }
     }
 
     @Test func revokeClearsTheGrant() {
         withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             AppleIntelligenceAccess.revoke()
             #expect(AppleIntelligenceAccess.isGranted == false)
         }
@@ -66,7 +75,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test func aViewLearnsOfTheGrantAndOfItsEnd() {
         withCleanGrant {
-            #expect(isTold { AppleIntelligenceAccess.grant(email: "dev@example.com") })
+            #expect(isTold { AppleIntelligenceAccess.grant() })
             #expect(isTold { AppleIntelligenceAccess.revoke() })
         }
     }
@@ -102,7 +111,7 @@ struct AppleIntelligenceAccessTests {
     @Test func accessOnceGrantedTracksLiveAppleIntelligenceAvailability() throws {
         try withCleanGrant {
             let controller = try makeController()
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             // This machine's real on-device availability, not a mock — the
             // same ground truth `AppleFoundationProvider.isAvailable()`
  // itself reports elsewhere in this suite (smoke test).
@@ -164,7 +173,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test func bypassGrantedRoutesToLocalNeverBackend() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             let controller = try await makeBoundController()
             #expect(controller.availability == .ready)
 
@@ -189,7 +198,7 @@ struct AppleIntelligenceAccessTests {
     /// License sheet's trial button.
     @Test func togglingOnDeviceOffBlocksSendingWithoutStartingATrial() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             try await withOnDeviceToggle(false) {
                 let license = makeLicense()
                 let controller = try await makeBoundController(license: license)
@@ -214,7 +223,7 @@ struct AppleIntelligenceAccessTests {
     /// Nothing is sent, so the message does not say that the values were.
     @Test func aQuestionAboutAnErrorGoesNowhereWithoutCloudAccess() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             try await withOnDeviceToggle(false) {
                 let controller = try await makeBoundController()
                 #expect(controller.sendRoute == .noCloudAccess)
@@ -235,7 +244,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test func reenablingTheToggleRestoresSending() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             let previousToggle = UserDefaults.standard.bool(forKey: "berry.ai.onDevice")
             UserDefaults.standard.set(false, forKey: "berry.ai.onDevice")
             defer { UserDefaults.standard.set(previousToggle, forKey: "berry.ai.onDevice") }
@@ -264,7 +273,7 @@ struct AppleIntelligenceAccessTests {
     /// above applies here too.
     @Test func editingAMessageIsBlockedButStillShowsTheBubble() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             let controller = try await makeBoundController()
             controller.draft = "edited text"
             controller.editingMessageID = UUID() // no such message exists — prepareEdit would fail anyway
@@ -397,7 +406,7 @@ struct AppleIntelligenceAccessTests {
     @Test func unsavedMessagesOutliveTheirSession() async throws {
         try await withCleanGrant {
             try await withOnDeviceToggle(true) {
-                AppleIntelligenceAccess.grant(email: "dev@example.com")
+                AppleIntelligenceAccess.grant()
                 let store = try BerryStore(path: ":memory:")
                 let controller = try await makeBoundController(store: store)
                 controller.makeOnDeviceProvider = { ScriptedOnDeviceModel(reply: "Two tables.") }
@@ -471,7 +480,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test(.timeLimit(.minutes(5))) func paletteAsksForConsentLikeThePanel() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             let controller = try await makeBoundController(consent: false)
             #expect(await controller.routeCommandPaletteQuery("show slow queries") == .gateClosed(.needsConsent))
         }
@@ -479,7 +488,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test(.timeLimit(.minutes(5))) func paletteRespectsAIBeingOffForTheConnection() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             let controller = try await makeBoundController()
             controller.enabledForConnection = false
             #expect(await controller.routeCommandPaletteQuery("show slow queries") == .gateClosed(.disabledForConnection))
@@ -489,7 +498,7 @@ struct AppleIntelligenceAccessTests {
     @Test(.timeLimit(.minutes(5)), arguments: ["", "The slowest"])
     func paletteSaysWhyTheOnDeviceModelStopped(after written: String) async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             try await withOnDeviceToggle(true) {
                 let controller = try await makeBoundController()
                 controller.makeOnDeviceProvider = { ScriptedOnDeviceModel(reply: written, failure: .declined) }
@@ -502,7 +511,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test(.timeLimit(.minutes(5))) func paletteUsesTheOnDeviceModelWhenItIsPreferred() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             try await withOnDeviceToggle(true) {
                 let controller = try await makeBoundController()
                 controller.makeOnDeviceProvider = { ScriptedOnDeviceModel(reply: "Nothing to open for that.") }
@@ -513,7 +522,7 @@ struct AppleIntelligenceAccessTests {
 
     @Test(.timeLimit(.minutes(5))) func paletteWithOnDeviceOffAndNoLicenseSendsNothing() async throws {
         try await withCleanGrant {
-            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            AppleIntelligenceAccess.grant()
             try await withOnDeviceToggle(false) {
                 let license = makeLicense()
                 let controller = try await makeBoundController(license: license)

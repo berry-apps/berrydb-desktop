@@ -176,7 +176,7 @@ struct AIPanelView: View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.tint)
             Text(LicenseWording.aiGateTitle()).font(.headline)
-            Text(L("BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit."))
+            Text(L("Start a free trial to use the AI assistant. After that, the assistant uses pay-as-you-go AI credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button(L("Get started"), action: onUpgrade).buttonStyle(.borderedProminent)
         }
@@ -223,11 +223,13 @@ struct AIPanelView: View {
         "By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval.",
         "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
     ]
+    /// Shown above them on a Mac whose access is that of the on-device model.
+    static let onDeviceConsent = "With the on-device model, the answers are made on this Mac and nothing is sent. The text below is about BerryDB's AI service, which is not in use on this Mac."
     static let consentMessage = consentParagraphs.joined(separator: "\n\n")
 
     private var consentText: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Self.consentParagraphs, id: \.self) { paragraph in
+            ForEach((controller.appleIntelligenceGranted ? [Self.onDeviceConsent] : []) + Self.consentParagraphs, id: \.self) { paragraph in
                 Text(L(String.LocalizationValue(paragraph))).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1201,7 +1203,7 @@ struct AIPanelView: View {
         case "insufficient_credit":
             String(localized: "Your AI credit balance is empty.", bundle: bundle)
         case "quota_exceeded":
-            String(localized: "AI token quota exhausted for this billing period.", bundle: bundle)
+            String(localized: "Your AI allowance is used up. Add AI credit to keep using AI.", bundle: bundle)
         case "trial_reactivation_required":
             String(
                 localized: "Your trial predates email-based usage tracking. Sign out and start a new trial to keep using AI.",
@@ -1232,7 +1234,7 @@ struct AIPanelView: View {
             } else if error == "trial_reactivation_required" {
                 Button(LicenseWording.openSheetButton(), action: onUpgrade).controlSize(.small)
             } else if error.localizedCaseInsensitiveContains("quota") {
-                Button(L("Upgrade"), action: onUpgrade).controlSize(.small)
+                Button(L("Add Credit"), action: onUpgrade).controlSize(.small)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
