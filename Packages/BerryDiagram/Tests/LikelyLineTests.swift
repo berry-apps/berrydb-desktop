@@ -68,6 +68,31 @@ struct LikelyLineTests {
         #expect(DiagramScene.Stroke(points: [.zero, CGPoint(x: 4, y: 0)]).dashes(of: 6).count == 1)
     }
 
+    /// What is left of a dash must not become too small to move the end of it.
+    /// The dashes from far away are longer than `dashLength`.
+    @Test(arguments: [DiagramMetrics.dashLength, 4 / 0.37, 40] as [CGFloat])
+    func dashesEndOnLinesOfEveryLength(dash: CGFloat) {
+        for length in 1...1_000 {
+            let end = CGPoint(x: 0.1, y: 0.3 + CGFloat(length))
+            let dashes = DiagramScene.Stroke(points: [CGPoint(x: 0.1, y: 0.3), end]).dashes(of: dash)
+            // A dash and its gap take 1.7 of its length.
+            let count = Int((CGFloat(length) / (1.7 * dash)).rounded(.up))
+            guard abs(dashes.count - count) <= 1, dashes.last.map({ $0.points[$0.points.count - 1].y <= end.y }) == true else {
+                Issue.record("\(dashes.count) dashes of \(dash) on a line of \(length)")
+                return
+            }
+        }
+    }
+
+    @Test func aBendAtTheEndOfADashOrAGapIsNoDashOfItsOwn() {
+        let atDash = DiagramScene.Stroke(points: [.zero, CGPoint(x: 6, y: 0), CGPoint(x: 6, y: 5)]).dashes(of: 6)
+        #expect(atDash.map(\.points.count) == [2, 2] && atDash[0].points[1] == CGPoint(x: 6, y: 0))
+        #expect(abs(atDash[1].points[0].y - 4.2) < 0.001 && atDash[1].points[1] == CGPoint(x: 6, y: 5))
+        let atGap = DiagramScene.Stroke(points: [.zero, CGPoint(x: 10.2, y: 0), CGPoint(x: 10.2, y: 5)]).dashes(of: 6)
+        #expect(atGap.map(\.points) == [[.zero, CGPoint(x: 6, y: 0)], [CGPoint(x: 10.2, y: 0), CGPoint(x: 10.2, y: 5)]])
+        #expect(DiagramScene.Stroke(points: [.zero, .zero, CGPoint(x: 4, y: 0)]).dashes(of: 6).map(\.points) == [[.zero, CGPoint(x: 4, y: 0)]])
+    }
+
     @Test func aTableThatIsTakenOffTakesItsLikelyLinesAlong() {
         var model = Self.model
         model.remove(DiagramNodeID(TableRef(name: "customers")))
