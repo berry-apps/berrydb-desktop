@@ -1,0 +1,9 @@
+🍓 BerryDB 1.5.1 is out
+
+🛠 Fixed: diagrams with relationships that have no foreign key could stop responding
+📄 Fixed: exporting a database specification could stop at "Drawing the diagram…"
+
+Databases with many tables were the most likely to show it. Updating from 1.4.0 or 1.5.0 is recommended.
+
+💻 macOS 15 or later. The core is free and open source.
+⬇️ https://db.berryhub.app
