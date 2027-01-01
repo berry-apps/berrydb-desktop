@@ -105,20 +105,25 @@ public struct DiagramScene: Sendable, Equatable {
             var dashes: [Stroke] = []
             var dash = [points[0]]
             var (isDrawn, left) = (true, length)
-            for (start, end) in zip(points, points.dropFirst()) {
-                var here = start
-                while here != end {
-                    let rest = abs(end.x - here.x) + abs(end.y - here.y)
-                    let share = min(left / rest, 1)
-                    here = share == 1 ? end : CGPoint(x: here.x + (end.x - here.x) * share, y: here.y + (end.y - here.y) * share)
-                    left -= rest * share
-                    if isDrawn { dash.append(here) }
-                    guard left <= 0 else { continue }
-                    if isDrawn { dashes.append(Stroke(points: dash)) }
+            for (start, end) in zip(points, points.dropFirst()) where start != end {
+                let whole = abs(end.x - start.x) + abs(end.y - start.y)
+                // Measured from the start of the part, so that each step ends
+                // a dash or a gap. What rounding leaves of one can be too small
+                // to move a point, and a loop that waits for it never ends.
+                var done: CGFloat = 0
+                while whole - done >= left {
+                    done += left
+                    let share = done / whole
+                    let here = done >= whole
+                        ? end : CGPoint(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share)
+                    if isDrawn { dashes.append(Stroke(points: dash + [here])) }
                     isDrawn.toggle()
                     dash = [here]
                     left = isDrawn ? length : length * 0.7
                 }
+                guard done < whole else { continue }
+                left -= whole - done
+                if isDrawn { dash.append(end) }
             }
             return isDrawn && dash.count > 1 ? dashes + [Stroke(points: dash)] : dashes
         }
