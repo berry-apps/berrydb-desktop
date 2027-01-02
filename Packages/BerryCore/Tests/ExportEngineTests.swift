@@ -447,6 +447,14 @@ struct ExportEngineTests {
         #expect(html.contains("<td>1<br>2<br>3<br>4</td>"))
     }
 
+    @Test func htmlIsProtectedAgainstFormulas() {
+        let html = ClipboardFormatter.html(
+            columns: [ColumnMeta(name: "=x", declaredType: ""), ColumnMeta(name: "n", declaredType: "")],
+            rows: [[.text("=1+1"), .int(-5)]])
+        #expect(html.contains("<tr><th>&#39;=x</th><th>n</th></tr>"))
+        #expect(html.contains("<tr><td>&#39;=1+1</td><td>-5</td></tr>"))
+    }
+
     @Test func htmlOfNoRowsIsTheHeader() {
         let html = ClipboardFormatter.html(columns: columns, rows: [])
         #expect(html.contains("<tr><th>id</th><th>name</th><th>note</th></tr>"))

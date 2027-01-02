@@ -310,7 +310,7 @@ struct CSVRowEncoder: RowEncoder {
     }
 }
 
-private extension BerryValue {
+extension BerryValue {
     /// A decimal is kept verbatim as the driver received it, so it counts as
     /// a number only when it reads as one.
     var isNumeric: Bool {

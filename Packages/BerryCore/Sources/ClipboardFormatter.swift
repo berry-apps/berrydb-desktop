@@ -57,11 +57,18 @@ public enum ClipboardFormatter {
     /// A table for a mail or a document, with values as the grid shows them.
     /// NULL is an italic "NULL", which neither an empty text nor the text
     /// "NULL" looks like. Runs of spaces and tabs are kept by `pre-wrap`, line
-    /// breaks become `<br>` for a reader that drops the style.
+    /// breaks become `<br>` for a reader that drops the style. A spreadsheet
+    /// runs a pasted cell that starts with `=`, so names and values that are
+    /// not numbers carry `CSVFormulaProtection`, as in a CSV.
     public static func html(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
-        let header = "<tr>" + columns.map { "<th>\(htmlText($0.name))</th>" }.joined() + "</tr>"
+        let header = "<tr>" + columns.map {
+            "<th>\(htmlText(CSVFormulaProtection.protect($0.name)))</th>"
+        }.joined() + "</tr>"
         let body = rows.map { row in
-            "<tr>" + row.map { "<td>\($0.displayString.map(htmlText) ?? "<i>NULL</i>")</td>" }.joined() + "</tr>"
+            "<tr>" + row.map { value in
+                guard let text = value.displayString else { return "<td><i>NULL</i></td>" }
+                return "<td>\(htmlText(value.isNumeric ? text : CSVFormulaProtection.protect(text)))</td>"
+            }.joined() + "</tr>"
         }
         return (["<table style=\"white-space: pre-wrap\">", "<thead>", header, "</thead>", "<tbody>"]
             + body + ["</tbody>", "</table>"]).joined(separator: "\n")
