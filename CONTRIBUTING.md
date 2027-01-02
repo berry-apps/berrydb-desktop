@@ -59,6 +59,33 @@ make test
 
 ---
 
+## Your First Pull Request
+
+You need a Mac, Xcode and FreeTDS as above, but no database server and no Docker. Tests that need a server are skipped when none is configured.
+
+1. Pick an issue with the label [`good first issue`](https://github.com/berry-apps/berrydb-desktop/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and leave a comment, so that nobody else starts on it.
+2. Run `make run` once and choose **Open Sample Database**. It is an SQLite file that the app builds itself.
+3. Find the package. Each folder in `Packages/` is a module with its own `Sources` and `Tests`:
+
+   | Folder | What is in it |
+   | --- | --- |
+   | `BerryUI` | Windows, tabs, the data grid and the texts of the app |
+   | `BerryCore` | Sessions, queries, edits, import and export |
+   | `BerryDriver…` | One package for each database engine |
+   | `BerryGraph`, `BerryDiagram` | What BerryDB finds in a schema, and how it draws it |
+   | `BerryTunnel` | SSH |
+
+4. While you work, run only the tests of that package. This runs those of the SQLite driver:
+
+   ```sh
+   swift test --filter BerryDriverSQLiteTests
+   ```
+
+   The first build takes a while, since it compiles every module. CI runs the whole suite on your pull request.
+5. Open the pull request early, as a draft if you like. Say what you checked and what you could not check.
+
+---
+
 ## Development Guidelines
 
 ### Architecture Principles
