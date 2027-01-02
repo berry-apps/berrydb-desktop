@@ -1,5 +1,5 @@
 {
-  "originHash" : "e32db98ff75ff91169947051662a1d17c6f72be1bafded14bc764d16b51cbf22",
+  "originHash" : "2d987232dcce5f04251dbed240802c3ad29a8f779993cbe5283f70ee63416953",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -157,8 +157,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio-ssl.git",
       "state" : {
-        "revision" : "e6f8ff479955f619238063b7897269997e739fa6",
-        "version" : "2.37.8"
+        "revision" : "9a4d939cb1e6870fcf16a0d447e243b0aaf9aa60",
+        "version" : "2.39.1"
       }
     },
     {
@@ -220,8 +220,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/valkey-io/valkey-swift.git",
       "state" : {
-        "revision" : "59d04ff34b513410e0a6d48d917e95bce7032ae3",
-        "version" : "1.5.0"
+        "revision" : "541f50f8cb89fe8e15dbb50331be45f60a1d2f98",
+        "version" : "1.6.0"
       }
     }
   ],
