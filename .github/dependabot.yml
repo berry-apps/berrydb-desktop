@@ -30,6 +30,20 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
           - "version-update:semver-patch"
+      # swift-nio-ssl 2.38, valkey-swift 1.6 and version 1 of the MCP SDK need
+      # Swift 6.2 or later, and CI compiles with 6.1. Remove these three
+      # entries once CI has a Swift that builds them.
+      - dependency-name: "github.com/apple/swift-nio-ssl"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "github.com/valkey-io/valkey-swift"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "github.com/modelcontextprotocol/swift-sdk"
+        update-types:
+          - "version-update:semver-major"
     commit-message:
       prefix: "build(deps)"
     # A major version gets a pull request of its own, so that it does not hold
