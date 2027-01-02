@@ -46,3 +46,11 @@ The [test script](../scripts/test-docker.sh) starts `sqld` from [compose.yml](..
 Look for `Suite "libSQL driver conformance" passed` in the output. A plain `swift test` can pass with that suite skipped. [TestServers.swift](../Packages/BerryDriverTestKit/Sources/TestServers.swift) expects `host:port` for this container, without an `http://` prefix.
 
 For a new engine, add the test service to the Compose file, parse its test variable in `TestServers.swift`, and add the service, variable, readiness check and required suite name to `scripts/test-docker.sh`. That lets `make test-docker` catch a skipped suite.
+
+If the service has a Compose profile, add it to `COMPOSE_PROFILES` in that script so `docker compose down` removes the container. For example, the `sqld` service uses the `libsql` profile.
+
+## Document support
+
+Add a row to the [README compatibility matrix](../README.md#-database-compatibility-matrix) and the website’s home page table. The home page reads `ENGINES` from `home.*.js` in [`webapp/public/js`](../webapp/public/js). [Rebuild the website assets](../CONTRIBUTING.md#website-webapp) after editing the script. The build updates the filename and the pages that load it.
+
+In [`webapp/docs.html`](../webapp/docs.html), update the driver table in `#drivers` and the MCP table in `#coding-agents`. Check schema caching and live reads separately.
