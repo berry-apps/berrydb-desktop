@@ -188,6 +188,7 @@
 "Copy as CSV" = "Chép dạng CSV";
 "Copy as JSON" = "Chép dạng JSON";
 "Copy as Markdown" = "Chép dạng Markdown";
+"Copy as HTML" = "Chép dạng HTML";
 "Copy as SQL INSERT" = "Chép dạng SQL INSERT";
 "Export…" = "Xuất file…";
 "Save for Replay" = "Lưu để so sánh";

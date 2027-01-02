@@ -151,7 +151,7 @@ struct ElasticsearchQueryTabView: View {
             .padding(.vertical, 4)
             Divider()
             DataGridView(
-                buffer: state.rows, isEditable: false, copyFormats: [.csv, .json, .markdown],
+                buffer: state.rows, isEditable: false, copyFormats: [.csv, .json, .markdown, .html],
                 onCopy: { rows, format in
                     GridCopy.copy(format: format, buffer: state.rows, rowIndexes: rows, tableRef: nil, dialect: nil)
                 },

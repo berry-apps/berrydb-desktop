@@ -188,6 +188,7 @@
 "Copy as CSV" = "Copy as CSV";
 "Copy as JSON" = "Copy as JSON";
 "Copy as Markdown" = "Copy as Markdown";
+"Copy as HTML" = "Copy as HTML";
 "Copy as SQL INSERT" = "Copy as SQL INSERT";
 "Export…" = "Export…";
 "Save for Replay" = "Save for Replay";

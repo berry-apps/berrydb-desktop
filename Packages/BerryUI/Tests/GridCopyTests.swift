@@ -265,4 +265,26 @@ struct GridCopyTests {
         let tsv = MarkdownTableView.tsv(header: ["name", "delta"], rows: [["=1+1", "-5"], ["＠x", "-x"]])
         #expect(tsv == "name\tdelta\n'=1+1\t-5\n'＠x\t'-x")
     }
+
+    /// A mail or a document takes the table, a text editor its source.
+    @Test func copyAsHTMLPutsATableAndItsSourceOnTheClipboard() async throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        GridCopy.write("x", formulaProtected: true, to: pasteboard)
+        GridCopy.copy(
+            format: .html, buffer: await buffer(), rowIndexes: [0, 1], tableRef: nil, dialect: nil, to: pasteboard)
+        let table = try #require(pasteboard.string(forType: .string))
+        #expect(table.hasPrefix("<table") && table.contains("<tr><th>id</th><th>name</th></tr>"))
+        #expect(pasteboard.string(forType: .html) == #"<meta charset="utf-8">"# + table)
+        #expect(GridCopy.pasteText(from: pasteboard)?.formulaProtected == false)
+    }
+
+    @Test func copyingNoRowsLeavesTheClipboard() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        GridCopy.write("kept", formulaProtected: false, to: pasteboard)
+        GridCopy.copy(format: .html, buffer: await buffer(), rowIndexes: [], tableRef: nil, dialect: nil, to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "kept")
+        #expect(pasteboard.string(forType: .html) == nil)
+    }
 }
