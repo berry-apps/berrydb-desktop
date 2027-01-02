@@ -75,6 +75,8 @@ You need a Mac, Xcode and FreeTDS as above, but no database server and no Docker
    | `BerryGraph`, `BerryDiagram` | What BerryDB finds in a schema, and how it draws it |
    | `BerryTunnel` | SSH |
 
+   For a new database driver, follow [Adding a database engine](docs/adding-an-engine.md) from the driver package through registration and server tests.
+
 4. While you work, run only the tests of that package. This runs those of the SQLite driver:
 
    ```sh
