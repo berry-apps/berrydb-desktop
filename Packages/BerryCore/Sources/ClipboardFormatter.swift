@@ -1,7 +1,7 @@
 import BerryDriverKit
 import Foundation
 
-/// Copy-as builders: selection → CSV / JSON / SQL INSERT / Markdown.
+/// Copy-as builders: selection → CSV / JSON / SQL INSERT / Markdown / HTML.
 /// Pure string builders so every format is unit-testable.
 public enum ClipboardFormatter {
     /// Protected against formulas by default, like a CSV file: a copied
@@ -52,6 +52,27 @@ public enum ClipboardFormatter {
             "| " + row.map { markdownCell($0.displayString ?? "NULL") }.joined(separator: " | ") + " |"
         }
         return ([header, divider] + body).joined(separator: "\n")
+    }
+
+    /// A table for a mail or a document, with values as the grid shows them.
+    /// NULL is an italic "NULL", which neither an empty text nor the text
+    /// "NULL" looks like. Runs of spaces and tabs are kept by `pre-wrap`, line
+    /// breaks become `<br>` for a reader that drops the style.
+    public static func html(columns: [ColumnMeta], rows: [[BerryValue]]) -> String {
+        let header = "<tr>" + columns.map { "<th>\(htmlText($0.name))</th>" }.joined() + "</tr>"
+        let body = rows.map { row in
+            "<tr>" + row.map { "<td>\($0.displayString.map(htmlText) ?? "<i>NULL</i>")</td>" }.joined() + "</tr>"
+        }
+        return (["<table style=\"white-space: pre-wrap\">", "<thead>", header, "</thead>", "<tbody>"]
+            + body + ["</tbody>", "</table>"]).joined(separator: "\n")
+    }
+
+    /// `&` goes first, so that the other entities are not escaped again.
+    private static func htmlText(_ text: String) -> String {
+        [
+            ("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;"), ("'", "&#39;"),
+            ("\r\n", "<br>"), ("\r", "<br>"), ("\n", "<br>"),
+        ].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
     }
 
     /// `text` in one line, with a backslash before each sign that would not be

@@ -573,7 +573,7 @@ struct EditorTabView: View {
                         guard let paste = GridCopy.pasteText() else { return }
                         result.editing.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
                     },
-                    copyFormats: [.csv, .json, .markdown],
+                    copyFormats: [.csv, .json, .markdown, .html],
                     onCopy: { rows, format in
                         GridCopy.copy(
                             format: format, buffer: result.buffer,

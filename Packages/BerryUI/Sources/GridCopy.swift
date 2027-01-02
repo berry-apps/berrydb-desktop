@@ -9,6 +9,7 @@ enum GridCopyFormat: CaseIterable {
     case csv
     case json
     case markdown
+    case html
     case sqlInsert
 
     var title: String {
@@ -16,6 +17,7 @@ enum GridCopyFormat: CaseIterable {
         case .csv: String(localized: "Copy as CSV", bundle: berryModuleBundle)
         case .json: String(localized: "Copy as JSON", bundle: berryModuleBundle)
         case .markdown: String(localized: "Copy as Markdown", bundle: berryModuleBundle)
+        case .html: String(localized: "Copy as HTML", bundle: berryModuleBundle)
         case .sqlInsert: String(localized: "Copy as SQL INSERT", bundle: berryModuleBundle)
         }
     }
@@ -24,19 +26,24 @@ enum GridCopyFormat: CaseIterable {
 @MainActor
 enum GridCopy {
     /// Builds the clipboard payload for the picked rows and puts it on the
-    /// general pasteboard.
+    /// general pasteboard. HTML goes there twice: as the HTML type, which a
+    /// mail or a document shows as a table, and as its source in plain text.
     static func copy(
         format: GridCopyFormat,
         buffer: ResultBuffer,
         rowIndexes: [Int],
         tableRef: TableRef?,
         dialect: (any SQLDialect)?,
-        in staging: GridEditStaging? = nil
+        in staging: GridEditStaging? = nil,
+        to pasteboard: NSPasteboard = .general
     ) {
         guard let text = text(
             format: format, buffer: buffer, rowIndexes: rowIndexes, tableRef: tableRef, dialect: dialect, in: staging
         ) else { return }
-        write(text, formulaProtected: format == .csv)
+        write(text, formulaProtected: format == .csv, to: pasteboard)
+        // The charset is named because the HTML type carries none, and a
+        // reader may then take the UTF-8 bytes for another encoding.
+        if format == .html { pasteboard.setString("<meta charset=\"utf-8\">" + text, forType: .html) }
     }
 
     /// Marks clipboard text whose cells this app protected with
@@ -89,6 +96,8 @@ enum GridCopy {
             return ClipboardFormatter.json(columns: buffer.columns, rows: rows)
         case .markdown:
             return ClipboardFormatter.markdown(columns: buffer.columns, rows: rows)
+        case .html:
+            return ClipboardFormatter.html(columns: buffer.columns, rows: rows)
         case .sqlInsert:
             guard let tableRef, let dialect else { return nil }
             return ClipboardFormatter.sqlInserts(

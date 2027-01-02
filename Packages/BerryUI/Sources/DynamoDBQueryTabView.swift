@@ -181,7 +181,7 @@ struct DynamoDBQueryTabView: View {
 
     private var grid: some View {
         var grid = DataGridView(buffer: state.buffer)
-        grid.copyFormats = [.csv, .json, .markdown]
+        grid.copyFormats = [.csv, .json, .markdown, .html]
         grid.onCopy = { rows, format in
             GridCopy.copy(format: format, buffer: state.buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
         }

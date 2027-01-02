@@ -263,7 +263,7 @@ struct PlanResultView: View {
 
     private var grid: some View {
         var grid = DataGridView(
-            buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
+            buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown, .html],
             onCopy: { rows, format in
                 GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
             }

@@ -426,4 +426,30 @@ struct ExportEngineTests {
         let copied = ClipboardFormatter.markdown(columns: textColumn, rows: [[time]])
         #expect(copied.contains(text) && !copied.contains(text + "Z"))
     }
+
+    @Test func htmlEscapesNamesAndValues() {
+        let text = #"<a href="x">Tom & Jerry's</a> &amp;"#
+        let escaped = "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt; &amp;amp;"
+        let html = ClipboardFormatter.html(columns: [ColumnMeta(name: text, declaredType: "")], rows: [[.text(text)]])
+        #expect(html.contains("<th>\(escaped)</th>"))
+        #expect(html.contains("<td>\(escaped)</td>"))
+    }
+
+    @Test func htmlDistinguishesNull() {
+        let html = ClipboardFormatter.html(columns: columns, rows: [[.null, .text(""), .text("NULL")]])
+        #expect(html.contains("<tr><td><i>NULL</i></td><td></td><td>NULL</td></tr>"))
+    }
+
+    @Test func htmlKeepsLineBreaks() {
+        let html = ClipboardFormatter.html(
+            columns: [ColumnMeta(name: "a\nb", declaredType: "")], rows: [[.text("1\r\n2\r3\n4")]])
+        #expect(html.contains("<th>a<br>b</th>"))
+        #expect(html.contains("<td>1<br>2<br>3<br>4</td>"))
+    }
+
+    @Test func htmlOfNoRowsIsTheHeader() {
+        let html = ClipboardFormatter.html(columns: columns, rows: [])
+        #expect(html.contains("<tr><th>id</th><th>name</th><th>note</th></tr>"))
+        #expect(html.hasSuffix("<tbody>\n</tbody>\n</table>"))
+    }
 }
