@@ -65,7 +65,7 @@ struct QdrantHTTPClientTests {
         #expect(info.distance == "Dot")
     }
 
- // MARK: Collection creation
+    // MARK: Collection creation
 
     @Test func createCollectionSendsPutWithVectorConfig() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()

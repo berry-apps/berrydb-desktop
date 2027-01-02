@@ -23,9 +23,9 @@ struct QdrantConformanceTests {
 
     /// Collections are created/torn down directly over the base REST API —
     /// the driver deliberately has no `createCollection` (out of scope,
- /// BerryDB connects to collections the user
+    /// BerryDB connects to collections the user
     /// already has, same anti-bloat stance as "no data modeler for document
- /// stores").
+    /// stores").
     private func createCollection(_ name: String, vectorSize: Int = 4) async throws {
         var req = URLRequest(url: URL(string: "http://\(server.host):\(server.port)/collections/\(name)")!)
         req.httpMethod = "PUT"
@@ -235,7 +235,7 @@ struct QdrantConformanceTests {
         #expect(await connection.ping() == false)
     }
 
- // MARK: DataSourceDriver entry point
+    // MARK: DataSourceDriver entry point
 
     @Test func driverConnectSucceedsAgainstAReachableServer() async throws {
         let driver = QdrantDriver()

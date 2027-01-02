@@ -198,7 +198,7 @@ struct QdrantHTTPClient: Sendable {
                 distance = vectors["distance"] as? String
             } else {
                 // Named-vector collection — best-effort: report the first one
- // (scopes to a single default vector).
+                // (scopes to a single default vector).
                 for (_, value) in vectors {
                     guard let dict = value as? [String: Any] else { continue }
                     size = (dict["size"] as? NSNumber)?.intValue
@@ -210,7 +210,7 @@ struct QdrantHTTPClient: Sendable {
         return QdrantCollectionInfo(pointsCount: pointsCount, vectorSize: size, distance: distance)
     }
 
- // MARK: Query
+    // MARK: Query
 
     /// Search hits from Qdrant. Marked `@unchecked Sendable` because the
     /// underlying JSON dictionary contains `Any` values that cross the actor boundary.
@@ -282,7 +282,7 @@ struct QdrantHTTPClient: Sendable {
         return QdrantScrollPage(points: points, nextPageToken: nextToken)
     }
 
- // MARK: Write
+    // MARK: Write
 
     /// `wait=true` on every write below: Qdrant applies writes asynchronously
     /// by default, so a query issued right after an unwaited write can miss

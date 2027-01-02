@@ -27,7 +27,7 @@ struct QdrantConnectionTests {
         return (items, stats)
     }
 
- // MARK: createCollection
+    // MARK: createCollection
 
     @Test func createCollectionSendsExpectedRequest() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
@@ -339,7 +339,7 @@ struct QdrantConnectionTests {
         }
     }
 
- // MARK: write — delete (routing)
+    // MARK: write — delete (routing)
 
     @Test func deleteWithConcreteIDDeletesByID() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()

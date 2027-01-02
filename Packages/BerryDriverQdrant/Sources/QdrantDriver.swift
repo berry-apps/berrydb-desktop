@@ -14,8 +14,8 @@ public struct QdrantDriver: DataSourceDriver {
         write: true,
         vectorSearch: true,
         inferredSchemaOnly: true,
- // No in-DB user system — access is controlled by API key
-        // Phase D). Shows a static info note in the Users tab instead of
+        // No in-DB user system — access is controlled by API key.
+        // Shows a static info note in the Users tab instead of
         // hiding it entirely.
         userManagementInfo: true
     )
@@ -26,7 +26,7 @@ public struct QdrantDriver: DataSourceDriver {
         try config.checkTLSChoice()
         let connection = try QdrantConnection(config: config)
         // Fail fast on a bad host/port instead of only surfacing the problem
- // on the first query — same expectation "Test connection"
+        // on the first query — same expectation "Test connection"
         // sets for the other drivers.
         guard await connection.ping() else {
             await connection.close()

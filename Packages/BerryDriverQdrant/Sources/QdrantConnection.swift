@@ -120,7 +120,7 @@ public actor QdrantConnection: DataSourceConnection {
         return gaps
     }
 
- // MARK: - Query
+    // MARK: - Query
 
     public nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -213,7 +213,7 @@ public actor QdrantConnection: DataSourceConnection {
         return .connectionFailed(error.localizedDescription)
     }
 
- // MARK: - Write
+    // MARK: - Write
 
     public func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         guard !isClosed else { throw DataSourceError.notConnected }
